@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LocalDatabase } from '../electron/db/database';
-import { computeCheckinSummary, performCheckIn, pruneFutureCheckins } from '../electron/ipc/checkin.ipc';
+import { computeCheckinSummary, performCheckIn } from '../electron/ipc/checkin.ipc';
 import { computeTodoStats, getTodoById } from '../electron/ipc/todo.ipc';
 
 describe('LocalDatabase & core metrics', () => {
@@ -20,7 +20,7 @@ describe('LocalDatabase & core metrics', () => {
     db.close();
   });
 
-  it('rejects future check-in dates and prunes legacy future rows from summary', async () => {
+  it('rejects future check-in dates and hides later rows without deleting them', async () => {
     const db = await LocalDatabase.openMemory();
     performCheckIn(db, { date: '2026-12-24', mood: 'good', note: 'Today' }, '2026-12-24');
 
@@ -44,10 +44,8 @@ describe('LocalDatabase & core metrics', () => {
     expect(sumBefore.longestStreak).toBe(1);
     expect(sumBefore.currentStreak).toBe(1);
 
-    // Pruning deletes invalid future rows cleanly
-    const pruned = pruneFutureCheckins(db, '2026-12-24');
-    expect(pruned).toBe(2);
-    expect(db.all('SELECT * FROM checkins')).toHaveLength(1);
+    expect(computeCheckinSummary(db, '2026-12-26').todayRecord?.note).toBe('future2');
+    expect(db.all('SELECT * FROM checkins')).toHaveLength(3);
     db.close();
   });
 

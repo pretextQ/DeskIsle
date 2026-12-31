@@ -33,15 +33,6 @@ export interface CheckinRow {
   created_at: string;
 }
 
-export function pruneFutureCheckins(db: LocalDatabase, today = formatDate(new Date())): number {
-  const row = db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM checkins WHERE date > ?', [today]);
-  const count = Number(row?.cnt || 0);
-  if (count > 0) {
-    db.run('DELETE FROM checkins WHERE date > ?', [today], true);
-  }
-  return count;
-}
-
 export function computeCheckinSummary(db: LocalDatabase, today = formatDate(new Date())) {
   const allRows = db.all<CheckinRow>('SELECT * FROM checkins WHERE date <= ? ORDER BY date ASC', [today]);
   const byDate = new Map<string, CheckinRow>();
@@ -181,14 +172,12 @@ export function registerCheckinIpc(): void {
   ipcMain.handle('checkin:getSummary', () => {
     const db = getDb();
     const today = formatDate(new Date());
-    pruneFutureCheckins(db, today);
     return computeCheckinSummary(db, today);
   });
 
   ipcMain.handle('checkin:getRecords', (_e, month?: string) => {
     const db = getDb();
     const today = formatDate(new Date());
-    pruneFutureCheckins(db, today);
     if (month && /^\d{4}-\d{2}$/.test(month)) {
       return db.all<CheckinRow>(
         'SELECT * FROM checkins WHERE date LIKE ? AND date <= ? ORDER BY date DESC',

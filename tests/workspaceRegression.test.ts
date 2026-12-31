@@ -12,6 +12,7 @@ import {
 } from '../electron/workspace';
 import { registerSystemIpc } from '../electron/ipc/system.ipc';
 import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../electron/config';
+import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
 
 let root = '',
   ws = '',
@@ -108,6 +109,21 @@ it('[04] failed switch should keep DB and config consistent', async () => {
   expect(current).toBe(ws);
   expect.soft(loadConfig().workspacePath).toBe(ws);
   expect(getDb().getFilePath()).toBe(path.join(current, '.workbench', 'workbench.sqlite'));
+});
+it('[06] today is earlier after changing local time, records should still be there', () => {
+  registerCheckinIpc();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 3));
+    handlers['checkin:checkIn'](null, { mood: 'good', note: 'journal' });
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59));
+    expect(handlers['checkin:getSummary'](null).totalDays).toBe(0);
+    expect(handlers['checkin:getRecords'](null)).toHaveLength(0);
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 5));
+    expect(handlers['checkin:getRecords'](null)[0].note).toBe('journal');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it('[08] keeps the original DeskSill workspace separate until manually selected', () => {
   const previous = path.join(root, 'DeskSill');
