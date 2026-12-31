@@ -689,7 +689,7 @@ export const PomodoroView: React.FC = () => {
             )}
           </button>
 
-          {mode === 'stopwatch' || elapsed >= 60 ? (
+          {status !== 'idle' && (mode === 'stopwatch' ? elapsed > 0 : elapsed >= 60) ? (
             <button
               type="button"
               onClick={finishEarlyAndSave}

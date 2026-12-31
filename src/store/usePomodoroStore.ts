@@ -8,6 +8,9 @@ interface PomodoroEngineState extends PomodoroLiveState {
   sessionStartedAt: string | null;
   tickHandle: number | null;
   isSaving: boolean;
+  changingWorkspace: boolean;
+  beginWorkspaceChange: () => boolean;
+  endWorkspaceChange: () => void;
   settings: PomodoroSettings;
 
   syncSettings: (settings: PomodoroSettings) => void;
@@ -91,10 +94,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
   };
 
   const releaseAutoDnd = () => {
-    const appState = useAppStore.getState();
-    if (appState.dndAutoActivated && appState.dndStatus.enabled) {
-      appState.setDndEnabled(false, { auto: true, silent: true }).catch(() => {});
-    }
+    void useAppStore.getState().setDndEnabled(false, { auto: true, silent: true }).catch(() => {});
   };
 
   const handleComplete = async () => {
@@ -246,6 +246,17 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
     tickHandle: null,
     isSaving: false,
     settings: DEFAULT_SETTINGS,
+    changingWorkspace: false,
+    beginWorkspaceChange: () => {
+      const state = get();
+      if (state.changingWorkspace || state.isSaving || state.status !== 'idle') {
+        useAppStore.getState().pushToast('请先结束或重置当前计时，再切换或恢复工作区', 'info');
+        return false;
+      }
+      set({ changingWorkspace: true });
+      return true;
+    },
+    endWorkspaceChange: () => set({ changingWorkspace: false }),
 
     syncSettings: (settings) => {
       const cur = get();
@@ -262,9 +273,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
       clearTick();
       resetWallClock();
       const s = get();
-      if (mode !== 'focus' && mode !== 'stopwatch') {
-        releaseAutoDnd();
-      }
+      releaseAutoDnd();
       const total = modeSeconds(mode, s.settings);
       set({
         mode,
@@ -303,7 +312,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
 
     start: () => {
       const cur = get();
-      if (cur.status === 'running') return;
+      if (cur.status === 'running' || cur.changingWorkspace) return;
       clearTick();
       const wasIdle = cur.status === 'idle';
       if (wasIdle) {
@@ -345,7 +354,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
           appState.openFocusScreen().catch(() => {});
         }
         const autoDnd = appState.config?.focusScreen?.dndAutoOnFocus;
-        if (autoDnd && !appState.dndStatus.enabled) {
+        if (autoDnd) {
           appState.setDndEnabled(true, { auto: true }).catch(() => {});
         }
       }
@@ -410,7 +419,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
     },
 
     finishEarlyAndSave: async () => {
-      if (savingLock) return;
+      if (savingLock || get().status === 'idle' || !get().sessionStartedAt || get().changingWorkspace) return;
 
       // Flush exact wall-clock elapsed time if currently running
       if (get().status === 'running' && phaseStartedAtMs !== null) {
@@ -429,6 +438,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
       }
 
       const s = get();
+      if (s.elapsedSeconds < 1) return;
       if (s.elapsedSeconds < 60 && s.mode !== 'stopwatch') {
         useAppStore.getState().pushToast('专注不足 1 分钟，未计入统计', 'info');
         get().reset();
@@ -443,7 +453,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
 
       const endedAt = new Date().toISOString();
       const startedAt = s.sessionStartedAt || endedAt;
-      const duration = Math.max(1, s.elapsedSeconds);
+      const duration = s.elapsedSeconds;
       const total = modeSeconds(s.mode, s.settings);
 
       set({
@@ -471,7 +481,7 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
         useDataStore.getState().bumpCheckin();
         useAppStore
           .getState()
-          .pushToast(`已保存 ${Math.max(1, Math.round(duration / 60))} 分钟专注记录`, 'success');
+          .pushToast(`已保存 ${duration < 60 ? duration + ' 秒' : Math.round(duration / 60) + ' 分钟'}专注记录`, 'success');
       } catch (err) {
         console.error(err);
         useAppStore.getState().pushToast('保存专注记录失败', 'error');
@@ -501,6 +511,8 @@ export const usePomodoroStore = create<PomodoroEngineState>((set, get) => {
     },
 
     startForTodo: (todoId, title) => {
+      if (get().changingWorkspace) return;
+      releaseAutoDnd();
       sessionEpoch++;
       clearTick();
       resetWallClock();

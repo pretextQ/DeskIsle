@@ -114,3 +114,37 @@ it('[03] waits for a failed in-flight save and retries without dropping newer ed
   expect(save.mock.calls.at(-1)?.[0]).toMatchObject({ path: 'A.md', title: 'latest' });
   expect(title().value).toBe('DocB');
 });
+
+it('[13/21] rejects idle saves, blocks switches mid-session and prevents starts during a switch', async () => {
+  timer().setMode('stopwatch');
+  await timer().finishEarlyAndSave();
+  expect(recordSession).not.toHaveBeenCalled();
+  timer().start();
+  expect(timer().beginWorkspaceChange()).toBe(false);
+  timer().pause();
+  expect(timer().beginWorkspaceChange()).toBe(false);
+  timer().reset();
+  expect(timer().beginWorkspaceChange()).toBe(true);
+  timer().start();
+  expect(timer().status).toBe('idle');
+  timer().endWorkspaceChange();
+  await vi.waitFor(() => expect(setDnd).toHaveBeenLastCalledWith(false));
+  await vi.waitFor(() => expect(app().dndStatus.enabled).toBe(false));
+});
+
+it('[20] releases delayed and active auto-DND, preserving manual DND', async () => {
+  timer().start();
+  timer().reset();
+  await vi.waitFor(() => expect(setDnd.mock.calls.map(c => c[0])).toEqual([true, false]));
+  await vi.waitFor(() => expect(app().dndStatus.enabled).toBe(false));
+  timer().start();
+  await vi.waitFor(() => expect(app().dndStatus.enabled).toBe(true));
+  timer().setMode('stopwatch');
+  await vi.waitFor(() => expect(app().dndStatus.enabled).toBe(false));
+  await app().setDndEnabled(true);
+  timer().start();
+  timer().reset();
+  await Promise.resolve();
+  expect(app().dndStatus.enabled).toBe(true);
+  expect(app().dndAutoActivated).toBe(false);
+});

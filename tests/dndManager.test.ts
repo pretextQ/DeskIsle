@@ -192,24 +192,20 @@ describe('usePomodoroStore auto-DND lifecycle', () => {
 
     usePomodoroStore.getState().setMode('focus');
     usePomodoroStore.getState().start();
-    await Promise.resolve();
-    expect(setDndEnabled).toHaveBeenCalledWith(true);
+    await vi.waitFor(() => expect(setDndEnabled).toHaveBeenCalledWith(true));
     expect(useAppStore.getState().dndAutoActivated).toBe(true);
     expect(useAppStore.getState().dndStatus.enabled).toBe(true);
 
     // reset() releases auto DND
     usePomodoroStore.getState().reset();
-    await Promise.resolve();
-    expect(setDndEnabled).toHaveBeenCalledWith(false);
+    await vi.waitFor(() => expect(setDndEnabled).toHaveBeenCalledWith(false));
     expect(useAppStore.getState().dndStatus.enabled).toBe(false);
 
     // Start again, then skip() also releases auto DND
     usePomodoroStore.getState().start();
-    await Promise.resolve();
-    expect(useAppStore.getState().dndStatus.enabled).toBe(true);
+    await vi.waitFor(() => expect(useAppStore.getState().dndStatus.enabled).toBe(true));
     usePomodoroStore.getState().skip();
-    await Promise.resolve();
-    expect(useAppStore.getState().dndStatus.enabled).toBe(false);
+    await vi.waitFor(() => expect(useAppStore.getState().dndStatus.enabled).toBe(false));
 
     // Manual DND (dndAutoActivated: false) must NOT be disabled by reset()
     setDndEnabled.mockClear();
@@ -220,7 +216,7 @@ describe('usePomodoroStore auto-DND lifecycle', () => {
     usePomodoroStore.getState().setMode('focus');
     usePomodoroStore.getState().start();
     usePomodoroStore.getState().reset();
-    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(setDndEnabled).not.toHaveBeenCalled();
     expect(useAppStore.getState().dndStatus.enabled).toBe(true);
   });

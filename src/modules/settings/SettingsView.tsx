@@ -79,6 +79,7 @@ export const SettingsView: React.FC = () => {
     await refreshPlugins();
     await refreshMediaAssets();
     usePomodoroStore.getState().bindTodo(null, '');
+    usePomodoroStore.getState().setTopic('自由专注');
     consumePendingNavigation();
     const musicState = useFocusMusicStore.getState();
     if (musicState.currentTrackId?.startsWith('local:')) {
@@ -92,7 +93,7 @@ export const SettingsView: React.FC = () => {
 
   const handleChooseDir = async () => {
     const dir = await window.workbenchAPI.system.chooseWorkspaceDir();
-    if (!dir) return;
+    if (!dir || !usePomodoroStore.getState().beginWorkspaceChange()) return;
     setBusy(true);
     try {
       await updateConfig({ workspacePath: dir });
@@ -101,6 +102,7 @@ export const SettingsView: React.FC = () => {
     } catch (err) {
       pushToast(`切换目录失败：${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
+      usePomodoroStore.getState().endWorkspaceChange();
       setBusy(false);
     }
   };
@@ -119,6 +121,10 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleRestoreZip = async () => {
+    if (!usePomodoroStore.getState().beginWorkspaceChange()) {
+      setRestoreModalOpen(false);
+      return;
+    }
     setBusy(true);
     try {
       const res = await window.workbenchAPI.system.restoreBackupZip();
@@ -136,6 +142,7 @@ export const SettingsView: React.FC = () => {
     } catch (err) {
       pushToast(`恢复备份失败：${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
+      usePomodoroStore.getState().endWorkspaceChange();
       setBusy(false);
     }
   };

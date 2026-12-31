@@ -130,6 +130,9 @@ function applyThemeToDom(effective: 'light' | 'dark', accent: AccentPreset = 'sk
 
 let dashboardToggleQueue: Promise<void> = Promise.resolve();
 
+// IPC 可能晚于计时结束返回。串行执行，自动关闭只释放自动开启的勿扰。
+let dndQueue: Promise<unknown> = Promise.resolve();
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   activeModule: 'dashboard',
@@ -382,37 +385,45 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setAmbientPreviewPlaying: (playing) => set({ ambientPreviewPlaying: playing }),
 
-  setDndEnabled: async (enabled, options = {}) => {
-    const api = window.workbenchAPI?.system;
-    if (!api?.setDndEnabled) {
-      return get().dndStatus;
-    }
-    const status = await api.setDndEnabled(enabled);
-    set((s) => ({
-      dndStatus: status,
-      dndAutoActivated: status.enabled ? Boolean(options.auto ?? s.dndAutoActivated) : false,
-    }));
-    if (!options.silent) {
-      if (!status.supported) {
-        get().pushToast(
-          status.error || '当前系统暂不支持按进程自动静音，请配合系统「专注模式」使用',
-          'info'
-        );
-      } else if (status.error) {
-        get().pushToast(`勿扰模式操作提示：${status.error}`, 'error');
-      } else if (status.enabled) {
-        const summary =
-          status.mutedApps.length > 0
-            ? `已静音 ${status.mutedApps.slice(0, 4).join('、')}${
-                status.mutedApps.length > 4 ? ` 等 ${status.mutedApps.length} 个应用` : ''
-              }`
-            : '已拦截外部应用新提示音';
-        get().pushToast(`已开启勿扰模式 · ${summary}`, 'success');
-      } else {
-        get().pushToast('已关闭勿扰模式，其他应用声音已恢复', 'info');
+  setDndEnabled: (enabled, options = {}) => {
+    const apply = async () => {
+      if (options.auto && (enabled ? get().dndStatus.enabled : !get().dndAutoActivated)) {
+        return get().dndStatus;
       }
-    }
-    return status;
+      const api = window.workbenchAPI?.system;
+      if (!api?.setDndEnabled) {
+        return get().dndStatus;
+      }
+      const status = await api.setDndEnabled(enabled);
+      set({
+        dndStatus: status,
+        dndAutoActivated: status.enabled ? Boolean(options.auto) : false,
+      });
+      if (!options.silent) {
+        if (!status.supported) {
+          get().pushToast(
+            status.error || '当前系统暂不支持按进程自动静音，请配合系统「专注模式」使用',
+            'info'
+          );
+        } else if (status.error) {
+          get().pushToast(`勿扰模式操作提示：${status.error}`, 'error');
+        } else if (status.enabled) {
+          const summary =
+            status.mutedApps.length > 0
+              ? `已静音 ${status.mutedApps.slice(0, 4).join('、')}${
+                  status.mutedApps.length > 4 ? ` 等 ${status.mutedApps.length} 个应用` : ''
+                }`
+              : '已拦截外部应用新提示音';
+          get().pushToast(`已开启勿扰模式 · ${summary}`, 'success');
+        } else {
+          get().pushToast('已关闭勿扰模式，其他应用声音已恢复', 'info');
+        }
+      }
+      return status;
+    };
+    const request = dndQueue.then(apply, apply);
+    dndQueue = request;
+    return request;
   },
 
   refreshMediaAssets: async () => {
