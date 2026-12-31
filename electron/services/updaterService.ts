@@ -10,6 +10,7 @@ import type {
   UpdateState,
 } from '../../src/types/workbench';
 import { loadConfig, updateConfig } from '../config';
+import { winZipUpdateScript } from './winZipUpdateScript';
 import {
   GITHUB_API_LATEST_URL,
   GITHUB_LATEST_JSON_URL,
@@ -189,7 +190,8 @@ export class UpdaterService {
     }
   }
 
-  private async fetchLatestRelease(source: UpdateDownloadSource): Promise<UpdateReleaseInfo> {
+  private async fetchLatestRelease(): Promise<UpdateReleaseInfo> {
+    // Mirrors may transport the package, never the release metadata or checksum.
     // 1. Try GitHub Releases API first (rich release notes + exact published_at)
     try {
       const apiRes = await this.fetchWithTimeout(GITHUB_API_LATEST_URL, 10_000, {
@@ -200,7 +202,7 @@ export class UpdaterService {
         const parsed = parseGithubReleasePayload(json, this.installKind);
         if (parsed) {
           if (parsed.sha256AssetUrl) {
-            const shaCandidates = buildCandidateDownloadUrls(parsed.sha256AssetUrl, source);
+            const shaCandidates = buildCandidateDownloadUrls(parsed.sha256AssetUrl, 'direct');
             for (const cand of shaCandidates) {
               try {
                 const sumRes = await this.fetchWithTimeout(cand.url, 8_000);
@@ -221,9 +223,9 @@ export class UpdaterService {
               }
             }
           }
-          // If SHA256SUMS.txt mirrors failed to yield a valid hash, try enriching from latest.json
+          // If SHA256SUMS.txt is missing, try the release manifest.
           if (!parsed.release.asset.sha256 || !SHA256_RE.test(parsed.release.asset.sha256)) {
-            const manifestCandidates = buildCandidateDownloadUrls(GITHUB_LATEST_JSON_URL, source);
+            const manifestCandidates = buildCandidateDownloadUrls(GITHUB_LATEST_JSON_URL, 'direct');
             for (const cand of manifestCandidates) {
               try {
                 const res = await this.fetchWithTimeout(cand.url, 8_000, {
@@ -254,8 +256,8 @@ export class UpdaterService {
       // fall through to latest.json manifest
     }
 
-    // 2. Fallback to latest.json (immune to GitHub API rate limits & supports domestic mirrors)
-    const candidates = buildCandidateDownloadUrls(GITHUB_LATEST_JSON_URL, source);
+    // 2. Fallback to the direct release manifest when the API is unavailable.
+    const candidates = buildCandidateDownloadUrls(GITHUB_LATEST_JSON_URL, 'direct');
     let lastErr: unknown = new Error('Unable to fetch latest release manifest');
     for (const cand of candidates) {
       try {
@@ -299,7 +301,6 @@ export class UpdaterService {
       return this.getState();
     }
 
-    const cfg = loadConfig().updates;
     const prevState = this.state;
     if (manual) {
       this.setState({ status: 'checking', error: null });
@@ -308,8 +309,9 @@ export class UpdaterService {
     }
 
     try {
-      const release = await this.fetchLatestRelease(cfg.downloadSource);
+      const release = await this.fetchLatestRelease();
       const checkedAt = new Date().toISOString();
+      const cfg = loadConfig().updates;
       updateConfig({ updates: { ...cfg, lastCheckedAt: checkedAt } });
 
       if (compareVersions(release.version, this.state.currentVersion) <= 0) {
@@ -817,11 +819,11 @@ export class UpdaterService {
         '    Remove-Item -LiteralPath $final -Force -ErrorAction SilentlyContinue',
         '  }',
         '  Move-Item -LiteralPath $tmp -Destination $final -Force',
+        '  Start-Process -FilePath $final -ErrorAction Stop',
         '  Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue',
         '  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue',
-        '  Start-Process -FilePath $final',
         '} catch {',
-        '  if ((Test-Path -LiteralPath $bak) -and (-not (Test-Path -LiteralPath $old))) {',
+        '  if (Test-Path -LiteralPath $bak) {',
         '    Move-Item -LiteralPath $bak -Destination $old -Force -ErrorAction SilentlyContinue',
         '  }',
         '  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue',
@@ -904,91 +906,9 @@ export class UpdaterService {
           message: '当前程序目录暂无写入权限，已为你定位新版本压缩包，请手动解压覆盖（不会影响 WorkbenchData 数据）。',
         };
       }
-      const stageDir = path.join(tempDir, `stage-${normalizeVersion(release.version)}`);
+      const stageDir = path.join(tempDir, `stage-${crypto.randomUUID()}`);
       const scriptPath = path.join(tempDir, 'apply-win-zip.ps1');
-      const psScript = [
-        "$ErrorActionPreference = 'Stop'",
-        '$pidToWait = [int]$env:DESKISLE_UPD_PID',
-        '$src = $env:DESKISLE_UPD_SRC',
-        '$dir = $env:DESKISLE_UPD_DIR',
-        '$stage = $env:DESKISLE_UPD_STAGE',
-        '$bak = "$stage-bak"',
-        '$launch = $env:DESKISLE_UPD_LAUNCH',
-        'for ($i = 0; $i -lt 50; $i++) {',
-        '  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }',
-        '  Start-Sleep -Milliseconds 500',
-        '}',
-        'Start-Sleep -Milliseconds 500',
-        'if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }',
-        'if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue }',
-        '[System.IO.Directory]::CreateDirectory($stage) | Out-Null',
-        '[System.IO.Directory]::CreateDirectory($bak) | Out-Null',
-        '$extracted = $false',
-        'try {',
-        '  & tar.exe -xf $src -C $stage 2>$null',
-        '  if ($LASTEXITCODE -eq 0) { $extracted = $true }',
-        '} catch {}',
-        'if (-not $extracted) {',
-        '  Expand-Archive -LiteralPath $src -DestinationPath $stage -Force',
-        '}',
-        '$payloadRoot = $stage',
-        '$stageItems = @(Get-ChildItem -LiteralPath $stage -Force)',
-        'if ($stageItems.Count -eq 1 -and $stageItems[0].PSIsContainer) {',
-        '  $innerExe = Join-Path $stageItems[0].FullName (Split-Path -Leaf $launch)',
-        '  if (Test-Path -LiteralPath $innerExe) { $payloadRoot = $stageItems[0].FullName }',
-        '}',
-        '$files = @(Get-ChildItem -LiteralPath $payloadRoot -Recurse -File -Force)',
-        '$copied = New-Object System.Collections.Generic.List[string]',
-        'try {',
-        '  foreach ($f in $files) {',
-        '    $rel = $f.FullName.Substring($payloadRoot.Length).TrimStart("\\", "/")',
-        '    $destFile = Join-Path $dir $rel',
-        '    $destParent = Split-Path -Parent $destFile',
-        '    if (-not (Test-Path -LiteralPath $destParent)) {',
-        '      [System.IO.Directory]::CreateDirectory($destParent) | Out-Null',
-        '    }',
-        '    if (Test-Path -LiteralPath $destFile) {',
-        '      $bakFile = Join-Path $bak $rel',
-        '      $bakParent = Split-Path -Parent $bakFile',
-        '      if (-not (Test-Path -LiteralPath $bakParent)) {',
-        '        [System.IO.Directory]::CreateDirectory($bakParent) | Out-Null',
-        '      }',
-        '      Copy-Item -LiteralPath $destFile -Destination $bakFile -Force',
-        '    }',
-        '    $written = $false',
-        '    for ($attempt = 0; $attempt -lt 30; $attempt++) {',
-        '      try {',
-        '        Copy-Item -LiteralPath $f.FullName -Destination $destFile -Force',
-        '        $written = $true',
-        '        break',
-        '      } catch {',
-        '        Start-Sleep -Milliseconds 300',
-        '      }',
-        '    }',
-        '    if (-not $written) { throw "Failed to replace $rel" }',
-        '    $copied.Add($rel)',
-        '  }',
-        '  Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue',
-        '  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue',
-        '  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue',
-        '  if ($launch -and (Test-Path -LiteralPath $launch)) { Start-Process -FilePath $launch }',
-        '} catch {',
-        '  foreach ($rel in $copied) {',
-        '    $destFile = Join-Path $dir $rel',
-        '    $bakFile = Join-Path $bak $rel',
-        '    if (Test-Path -LiteralPath $bakFile) {',
-        '      Copy-Item -LiteralPath $bakFile -Destination $destFile -Force -ErrorAction SilentlyContinue',
-        '    } else {',
-        '      Remove-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue',
-        '    }',
-        '  }',
-        '  Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue',
-        '  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue',
-        '  if ($launch -and (Test-Path -LiteralPath $launch)) { Start-Process -FilePath $launch -ErrorAction SilentlyContinue }',
-        '  exit 1',
-        '}',
-      ].join('\r\n');
-      fs.writeFileSync(scriptPath, psScript, 'utf-8');
+      fs.writeFileSync(scriptPath, winZipUpdateScript, 'utf-8');
 
       this.setState({ status: 'installing' });
       await this.prepareBeforeInstallQuit();

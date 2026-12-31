@@ -333,3 +333,57 @@ it('[16] update keeps plugin disabled', async () => {
   expect(res.plugin?.manifest.version).toBeDefined();
   expect(loadConfig().disabledPlugins).toContain(id);
 });
+it.each(['mirror', 'direct', 'auto'] as const)('[18/S2] checks metadata directly and retains preferences (%s)', async (source) => {
+  vi.stubEnv('DESKISLE_REPOSITORY', 'example/DeskIsle');
+  vi.stubEnv('PORTABLE_EXECUTABLE_FILE', '');
+  vi.resetModules();
+  const { net } = await import('electron');
+  const { UpdaterService } = await import('../electron/services/updaterService');
+  const cfg = await import('../electron/config');
+  cfg.updateConfig({ updates: { ...cfg.loadConfig().updates, downloadSource: source } });
+  const updater = new UpdaterService({
+    getAppVersion: () => '1.4.0',
+    isPackaged: false,
+    onStateChanged: () => {},
+    prepareBeforeInstallQuit: async () => {},
+  });
+  const fetch = vi.mocked(net.fetch);
+  const resp = Response.json({
+    tag_name: 'v1.4.0',
+    assets: [
+      {
+        name: 'DeskIsle-1.4.0-win-x64.zip',
+        browser_download_url:
+          'https://github.com/example/DeskIsle/releases/download/v1.4.0/DeskIsle-1.4.0-win-x64.zip',
+      },
+      {
+        name: 'SHA256SUMS.txt',
+        browser_download_url:
+          'https://github.com/example/DeskIsle/releases/download/v1.4.0/SHA256SUMS.txt',
+      },
+    ],
+  });
+  fetch
+    .mockResolvedValueOnce(resp)
+    .mockResolvedValueOnce(new Response('a'.repeat(64) + '  DeskIsle-1.4.0-win-x64.zip'));
+  const pending = updater.checkForUpdates({ manual: true });
+  cfg.updateConfig({
+    updates: { ...cfg.loadConfig().updates, autoCheck: false, downloadSource: 'direct' },
+  });
+  const result = await pending;
+  expect(result.status).toBe('up-to-date');
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    'https://api.github.com/repos/example/DeskIsle/releases/latest',
+    'https://github.com/example/DeskIsle/releases/download/v1.4.0/SHA256SUMS.txt',
+  ]);
+  cfg.clearConfigCache();
+  expect.soft(cfg.loadConfig().updates.autoCheck).toBe(false);
+  expect(cfg.loadConfig().updates.downloadSource).toBe('direct');
+  cfg.updateConfig({ updates: { ...cfg.loadConfig().updates, downloadSource: source } });
+  fetch.mockClear().mockRejectedValue(new Error('offline'));
+  expect((await updater.checkForUpdates({ manual: true })).status).toBe('error');
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    'https://api.github.com/repos/example/DeskIsle/releases/latest',
+    'https://github.com/example/DeskIsle/releases/latest/download/latest.json',
+  ]);
+});
