@@ -33,6 +33,11 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
   const extFor = (kind: 'mindmap' | 'flowchart') =>
     kind === 'mindmap' ? '.mindmap.json' : '.flowchart.json';
 
+  function fileExists(file: string): boolean {
+    // existsSync also returns false for access errors. Only ENOENT means the file is gone.
+    return fs.statSync(file, { throwIfNoEntry: false }) !== undefined;
+  }
+
   function findDiagramFile(kind: 'mindmap' | 'flowchart', id: string): string {
     const dbRow = getDb().get<{ path: string }>(
       'SELECT path FROM diagrams_index WHERE id = ? AND kind = ?',
@@ -40,11 +45,11 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
     );
     if (dbRow) {
       const candidate = resolveSafeSubPath(getWorkspacePath(), dbRow.path);
-      if (fs.existsSync(candidate)) return candidate;
+      if (fileExists(candidate)) return candidate;
     }
     const safeId = sanitizeFileName(id);
     const direct = path.join(dirFor(kind), `${safeId}${extFor(kind)}`);
-    if (fs.existsSync(direct)) return direct;
+    if (fileExists(direct)) return direct;
 
     // Fallback scan
     const dir = dirFor(kind);
@@ -60,7 +65,7 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
         }
       }
     }
-    throw new Error(`Diagram not found: ${kind}:${id}`);
+    throw Object.assign(new Error(`Diagram not found: ${kind}:${id}`), { code: 'ENOENT' });
   }
 
   ipcMain.handle('diagrams:list', (_e, kind?: 'mindmap' | 'flowchart') => {
@@ -197,9 +202,9 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
   ipcMain.handle('diagrams:remove', (_e, kind: 'mindmap' | 'flowchart', id: string) => {
     try {
       const full = findDiagramFile(kind, id);
-      if (fs.existsSync(full)) fs.unlinkSync(full);
-    } catch {
-      // ignore missing file
+      fs.unlinkSync(full);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
     getDb().run('DELETE FROM diagrams_index WHERE id = ? AND kind = ?', [id, kind], true);
   });

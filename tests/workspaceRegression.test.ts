@@ -21,6 +21,7 @@ import { registerSystemIpc } from '../electron/ipc/system.ipc';
 import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../electron/config';
 import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
 import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
+import { registerDiagramsIpc } from '../electron/ipc/diagrams.ipc';
 import { registerNotesIpc, readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 import { markdownToMindMap, mindMapToMarkdown } from '../src/modules/mindmap/markdownBridge';
 
@@ -289,4 +290,23 @@ it('[15] markdown preserves depth', () => {
   const md = '# One\n\n## Two\n- Three\n  - Four\n  - Five\n- Six\n\n## Seven\n- Eight\n  - Nine\n';
   expect(mindMapToMarkdown(markdownToMindMap(md))).toBe(md);
   expect(mindMapToMarkdown(markdownToMindMap(mindMapToMarkdown(markdownToMindMap(md))))).toBe(md);
+});
+
+it('[17] failed diagram deletion must not report success', () => {
+  registerDiagramsIpc(() => ws);
+  handlers['diagrams:saveMindMap'](null, {
+    id: 'abc',
+    title: 'X',
+    root: { text: 'hi', children: [] },
+  });
+  const target = path.join(ws, 'mindmaps', 'abc.mindmap.json');
+  const unlink = fs.unlinkSync;
+  vi.spyOn(fs, 'unlinkSync').mockImplementation((f) => {
+    if (f === target) throw Error('test lock');
+    unlink(f);
+  });
+  expect(() => handlers['diagrams:remove'](null, 'mindmap', 'abc')).toThrow('test lock');
+  expect(handlers['diagrams:list'](null)).toHaveLength(1);
+  reindexWorkspace(ws);
+  expect(handlers['diagrams:list'](null)).toHaveLength(1);
 });
