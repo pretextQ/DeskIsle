@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import JSZip from 'jszip';
+import { initDatabase, closeDatabase, getDb } from '../electron/db/database';
+import {
+  ensureWorkspaceDirs,
+  reindexWorkspace,
+  exportWorkspaceZip,
+  restoreWorkspaceZip,
+} from '../electron/workspace';
+import { registerSystemIpc } from '../electron/ipc/system.ipc';
+import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../electron/config';
+
+let root = '',
+  ws = '',
+  mockConfigDir = '';
+const handlers: Record<string, Function> = {};
+vi.mock('electron', () => ({
+  net: { fetch: vi.fn() },
+  dialog: { showMessageBox: vi.fn() },
+  ipcMain: {
+    handle: (name: string, cb: Function) => {
+      handlers[name] = cb;
+    },
+    on: () => {},
+  },
+  app: {
+    getPath: (n: string) =>
+      n === 'userData' ? mockConfigDir : n === 'appData' ? root : path.join(root, n),
+  },
+}));
+beforeEach(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'deskisle-test-'));
+  mockConfigDir = path.join(root, 'DeskIsle');
+  ws = path.join(root, 'live');
+  ensureWorkspaceDirs(ws);
+  await initDatabase(ws);
+  vi.stubEnv('PORTABLE_EXECUTABLE_DIR', '');
+  vi.stubEnv('DESKISLE_PLUGIN_CATALOG_DIR', '');
+  vi.clearAllMocks();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  closeDatabase();
+  clearConfigCache();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+const managed = ['.workbench', 'notes', 'mindmaps', 'flowcharts', 'assets', 'plugins', 'wallpapers', 'sounds'];
+
+it.each(managed.flatMap(name => [[name, 'backup'], [name, 'install']]))(
+  '[01] rolls back every completed move when %s fails during %s', async (name, step) => {
+    const zipFile = path.join(root, 'ws.zip');
+    await exportWorkspaceZip(ws, zipFile);
+    for (const dir of managed) fs.writeFileSync(path.join(ws, dir, 'marker.txt'), dir);
+    getDb().run("INSERT INTO todos(title,created_at,updated_at) VALUES ('keep','today','today')", [], true);
+    const snapshot = () => fs.readdirSync(ws, { recursive: true, encoding: 'utf8' }).sort().map(file => {
+      const full = path.join(ws, file);
+      return [file, fs.statSync(full).isDirectory() ? null : fs.readFileSync(full).toString('base64')];
+    });
+    const before = snapshot();
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(from)) === name && (step === 'backup'
+        ? String(to).includes('restore-tmp-rollback') : String(from).includes('restore-tmp-stage'))) {
+        throw new Error('test locked');
+      }
+      rename(from, to);
+    });
+    await expect(restoreWorkspaceZip(ws, zipFile)).rejects.toThrow(/test locked.*恢复前备份/);
+    expect(snapshot()).toEqual(before);
+    expect(getDb().get('SELECT title FROM todos')).toEqual({ title: 'keep' });
+  }
+);
+
+it('[05] ZIP without DB should not silently reset tasks', async () => {
+  const z = new JSZip();
+  z.file('notes/hello.md', 'hi');
+  const zipFile = path.join(root, 'notes.zip');
+  fs.writeFileSync(zipFile, await z.generateAsync({ type: 'nodebuffer' }));
+  getDb().run(
+    "INSERT INTO todos(title,created_at,updated_at) VALUES ('do', 'today','today')",
+    [],
+    true,
+  );
+  await expect(restoreWorkspaceZip(ws, zipFile)).rejects.toThrow('数据库');
+  z.file('.workbench/workbench.sqlite', 'invalid');
+  fs.writeFileSync(zipFile, await z.generateAsync({ type: 'nodebuffer' }));
+  await expect(restoreWorkspaceZip(ws, zipFile)).rejects.toThrow();
+  expect(getDb().all('select * from todos').length).toBe(1);
+});
+it('[04] failed switch should keep DB and config consistent', async () => {
+  const target = path.join(root, 'alternative');
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'notes'), 'file');
+  saveConfig({ ...getDefaultConfig(), workspacePath: ws });
+  let current = ws;
+  registerSystemIpc({
+    getWorkspacePath: () => current,
+    setWorkspacePath: (p: string) => {
+      current = p;
+    },
+  } as any);
+  await expect(handlers['system:updateConfig'](null, { workspacePath: target })).rejects.toThrow();
+  clearConfigCache();
+  expect(current).toBe(ws);
+  expect.soft(loadConfig().workspacePath).toBe(ws);
+  expect(getDb().getFilePath()).toBe(path.join(current, '.workbench', 'workbench.sqlite'));
+});
+it('[10a] backup does not silently include unrelated files', async () => {
+  fs.writeFileSync(path.join(ws, 'unrelated.txt'), 'Other file');
+  const dest = path.join(ws, 'archive.zip');
+  await exportWorkspaceZip(ws, dest);
+  fs.copyFileSync(dest, path.join(ws, 'notes', 'earlier.zip'));
+  const attachment = new JSZip().file('example.txt', '.workbench/workbench.sqlite');
+  fs.writeFileSync(path.join(ws, 'notes', 'attachment.zip'), await attachment.generateAsync({ type: 'nodebuffer' }));
+  await exportWorkspaceZip(ws, dest);
+  const z = await JSZip.loadAsync(fs.readFileSync(dest));
+  expect(z.file('unrelated.txt')).toBeNull();
+  expect(z.file('archive.zip')).toBeNull();
+  expect(z.file('notes/earlier.zip')).toBeNull();
+  expect(z.file('notes/attachment.zip')).not.toBeNull();
+});
+it('[10b] workspace backup contains empty note folders', async () => {
+  fs.mkdirSync(path.join(ws, 'notes', 'study'));
+  const dest = path.join(root, 'backup.zip');
+  await exportWorkspaceZip(ws, dest);
+  await restoreWorkspaceZip(ws, dest);
+  expect(fs.existsSync(path.join(ws, 'notes', 'study'))).toBe(true);
+});

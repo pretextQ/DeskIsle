@@ -82,6 +82,32 @@ export class LocalDatabase {
     }
   }
 
+  // 在迁移前检查数据库，避免把空文件或其他应用的数据库当作工作区。
+  static async validateBackup(filePath: string): Promise<void> {
+    const SQL = await getSqlJs();
+    const db = new SQL.Database(fs.readFileSync(filePath));
+    try {
+      if (db.exec('PRAGMA quick_check')[0]?.values[0]?.[0] !== 'ok') throw new Error('数据库损坏');
+      const version = Number(db.exec('SELECT MAX(version) FROM schema_migrations')[0]?.values[0]?.[0]);
+      if (!MIGRATIONS.some((m) => m.version === version)) throw new Error('不支持的数据库版本');
+      db.exec(`
+        SELECT id, title, status FROM todos LIMIT 0;
+        SELECT date, note FROM checkins LIMIT 0;
+        SELECT id, todo_id, duration_seconds FROM pomodoro_sessions LIMIT 0;
+        SELECT todo_id, title FROM todo_subtasks LIMIT 0;
+        SELECT path FROM notes_index LIMIT 0;
+        SELECT id FROM diagrams_index LIMIT 0;
+      `);
+      if (version >= 2) db.exec('SELECT plugin_id, key, value_json FROM plugin_kv LIMIT 0');
+      if (version >= 3) db.exec('SELECT id, target_value FROM todo_goals LIMIT 0; SELECT goal_id, delta FROM todo_goal_logs LIMIT 0');
+      if (version >= 4) db.exec('SELECT auto_daily FROM todo_goals LIMIT 0');
+      if (version >= 5) db.exec('SELECT progress_mode FROM todo_goals LIMIT 0');
+      if (version >= 6) db.exec('SELECT goal_credited FROM todos LIMIT 0');
+    } finally {
+      db.close();
+    }
+  }
+
   static async openMemory(): Promise<LocalDatabase> {
     const SQL = await getSqlJs();
     const db = new SQL.Database();
@@ -260,6 +286,11 @@ let activeDb: LocalDatabase | null = null;
 export async function initDatabase(workspacePath: string): Promise<LocalDatabase> {
   const dbPath = path.resolve(path.join(workspacePath, '.workbench', 'workbench.sqlite'));
   const nextDb = await LocalDatabase.open(dbPath);
+  return activateDatabase(nextDb);
+}
+
+export function activateDatabase(nextDb: LocalDatabase): LocalDatabase {
+  const dbPath = nextDb.getFilePath();
   const prevDb = activeDb;
   activeDb = nextDb;
   if (prevDb) {

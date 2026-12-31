@@ -193,6 +193,9 @@ export const SettingsView: React.FC = () => {
               <Archive className="w-3.5 h-3.5" /> 导出 ZIP 备份
             </button>
           </div>
+          <p className="text-xs text-txt-muted">
+            备份与恢复仅包含工作区的数据库、笔记、导图、流程图、附件、插件、壁纸和声音目录。根目录的其他文件不会打包或替换。
+          </p>
         </section>
 
         {/* Appearance & Tray */}

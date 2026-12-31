@@ -1,7 +1,8 @@
 import { app, dialog, ipcMain, Notification, shell } from 'electron';
 import type { DndStatus } from '../../src/types/workbench';
 import { isPortableMode, loadConfig, updateConfig, type AppConfig, type FocusScreenSettings } from '../config';
-import { initDatabase } from '../db/database';
+import path from 'node:path';
+import { activateDatabase, getDb, LocalDatabase } from '../db/database';
 import { seedExamplePluginsIfNeeded } from '../plugins/builtinExamples';
 import {
   exportWorkspaceZip,
@@ -32,16 +33,35 @@ export interface SystemIpcContext {
 }
 
 export function registerSystemIpc(ctx: SystemIpcContext): void {
+  let changingWorkspace = false;
   ipcMain.handle('system:getConfig', () => loadConfig());
 
   ipcMain.handle('system:updateConfig', async (_e, patch: Partial<AppConfig>) => {
-    const prev = loadConfig();
-    const next = updateConfig(patch);
-    if (patch.workspacePath && patch.workspacePath !== prev.workspacePath) {
-      await initDatabase(next.workspacePath);
-      initializeWorkspaceData(next.workspacePath);
-      seedExamplePluginsIfNeeded(next.workspacePath);
-      ctx.setWorkspacePath(next.workspacePath);
+    let next: AppConfig;
+    if (patch.workspacePath !== undefined && patch.workspacePath !== ctx.getWorkspacePath()) {
+      if (changingWorkspace) throw new Error('正在切换或恢复工作区，请稍后重试');
+      if (!patch.workspacePath?.trim()) throw new Error('工作区路径不能为空');
+      const target = path.resolve(patch.workspacePath);
+      changingWorkspace = true;
+      try {
+        getDb().persistNow();
+        const candidate = await LocalDatabase.open(path.join(target, '.workbench', 'workbench.sqlite'));
+        try {
+          initializeWorkspaceData(target, candidate);
+          seedExamplePluginsIfNeeded(target);
+          candidate.persistNow();
+          next = updateConfig({ ...patch, workspacePath: target });
+        } catch (error) {
+          candidate.close(false);
+          throw error;
+        }
+        activateDatabase(candidate);
+        ctx.setWorkspacePath(target);
+      } finally {
+        changingWorkspace = false;
+      }
+    } else {
+      next = updateConfig(patch);
     }
     if (patch.focusScreen || patch.theme) {
       ctx.notifyFocusConfigChanged(next.focusScreen);
@@ -93,6 +113,8 @@ export function registerSystemIpc(ctx: SystemIpcContext): void {
       filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
     });
     if (res.canceled || res.filePaths.length === 0) return { canceled: true };
+    if (changingWorkspace) return { ok: false, error: '正在切换或恢复工作区，请稍后重试' };
+    changingWorkspace = true;
     try {
       const result = await restoreWorkspaceZip(ctx.getWorkspacePath(), res.filePaths[0]);
       return result;
@@ -101,6 +123,8 @@ export function registerSystemIpc(ctx: SystemIpcContext): void {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
+    } finally {
+      changingWorkspace = false;
     }
   });
 

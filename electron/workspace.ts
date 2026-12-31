@@ -1,25 +1,18 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { closeDatabase, getDb, initDatabase } from './db/database';
+import { LocalDatabase, getDb, initDatabase } from './db/database';
 import { parseMarkdownFile } from './utils/markdownMeta';
 import { seedWorkspaceIfEmpty } from './utils/seedData';
 
+const WORKSPACE_MANAGED_DIRS = [
+  '.workbench', 'notes', 'mindmaps', 'flowcharts', 'assets', 'plugins', 'wallpapers', 'sounds',
+] as const;
+const BACKUP_COMMENT = 'DeskIsle workspace backup';
+
 export function ensureWorkspaceDirs(workspacePath: string): void {
-  const dirs = [
-    workspacePath,
-    path.join(workspacePath, '.workbench'),
-    path.join(workspacePath, 'notes'),
-    path.join(workspacePath, 'mindmaps'),
-    path.join(workspacePath, 'flowcharts'),
-    path.join(workspacePath, 'assets'),
-    path.join(workspacePath, 'plugins'),
-    path.join(workspacePath, 'wallpapers'),
-    path.join(workspacePath, 'sounds'),
-  ];
-  for (const dir of dirs) {
-    fs.mkdirSync(dir, { recursive: true });
+  for (const dir of WORKSPACE_MANAGED_DIRS) {
+    fs.mkdirSync(path.join(workspacePath, dir), { recursive: true });
   }
 }
 
@@ -164,9 +157,8 @@ function countMindMapNodes(node: unknown): number {
   return count;
 }
 
-export function reindexWorkspace(workspacePath: string): { notes: number; diagrams: number } {
+export function reindexWorkspace(workspacePath: string, db = getDb()): { notes: number; diagrams: number } {
   ensureWorkspaceDirs(workspacePath);
-  const db = getDb();
   const notesRoot = path.join(workspacePath, 'notes');
   const mindmapsRoot = path.join(workspacePath, 'mindmaps');
   const flowchartsRoot = path.join(workspacePath, 'flowcharts');
@@ -273,11 +265,10 @@ export function reindexWorkspace(workspacePath: string): { notes: number; diagra
   return { notes: indexedNotes, diagrams: indexedDiagrams };
 }
 
-export function initializeWorkspaceData(workspacePath: string): void {
+export function initializeWorkspaceData(workspacePath: string, db = getDb()): void {
   ensureWorkspaceDirs(workspacePath);
-  const db = getDb();
   seedWorkspaceIfEmpty(workspacePath, db);
-  reindexWorkspace(workspacePath);
+  reindexWorkspace(workspacePath, db);
 }
 
 export async function exportWorkspaceZip(
@@ -290,53 +281,36 @@ export async function exportWorkspaceZip(
 
   function addDir(absDir: string, zipPrefix: string) {
     if (!fs.existsSync(absDir)) return;
+    if (fs.lstatSync(absDir).isSymbolicLink()) throw new Error('无法备份链接目录：' + absDir);
+    zip.folder(zipPrefix);
     const entries = fs.readdirSync(absDir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.name.endsWith('.tmp') || entry.name.startsWith('.workbench-restore-tmp-')) continue;
       const full = path.join(absDir, entry.name);
-      const zipPath = zipPrefix ? `${zipPrefix}/${entry.name}` : entry.name;
+      if (path.relative(full, targetZipPath) === '' || entry.isSymbolicLink()) continue;
+      const zipPath = zipPrefix + '/' + entry.name;
       if (entry.isDirectory()) {
         addDir(full, zipPath);
       } else {
-        zip.file(zipPath, fs.readFileSync(full));
+        const contents = fs.readFileSync(full);
+        // Keep ordinary ZIP attachments but avoid nesting an earlier workspace export.
+        if (/\.zip$/i.test(entry.name) && contents.subarray(-BACKUP_COMMENT.length).toString() === BACKUP_COMMENT) continue;
+        zip.file(zipPath, contents);
         fileCount++;
       }
     }
   }
 
-  addDir(workspacePath, '');
+  for (const name of WORKSPACE_MANAGED_DIRS) addDir(path.join(workspacePath, name), name);
   const buf = await zip.generateAsync({
     type: 'nodebuffer',
+    comment: BACKUP_COMMENT,
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
   });
   fs.mkdirSync(path.dirname(targetZipPath), { recursive: true });
   fs.writeFileSync(targetZipPath, buf);
   return { fileCount, sizeBytes: buf.length };
-}
-
-const WORKSPACE_MANAGED_DIRS = [
-  '.workbench',
-  'notes',
-  'mindmaps',
-  'flowcharts',
-  'assets',
-  'plugins',
-  'wallpapers',
-  'sounds',
-] as const;
-
-function copyDirRecursive(srcDir: string, destDir: string): void {
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const src = path.join(srcDir, entry.name);
-    const dst = path.join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(src, dst);
-    } else {
-      fs.copyFileSync(src, dst);
-    }
-  }
 }
 
 let isRestoringWorkspace = false;
@@ -473,21 +447,8 @@ function assertSafeRawZipHeaders(zipBuf: Buffer): void {
 }
 
 function makeRestoreTempDir(workspacePath: string, suffix: string): string {
-  try {
-    fs.mkdirSync(workspacePath, { recursive: true });
-    return fs.mkdtempSync(path.join(workspacePath, `.workbench-restore-tmp-${suffix}-`));
-  } catch {
-    return fs.mkdtempSync(path.join(os.tmpdir(), `deskisle-restore-${suffix}-`));
-  }
-}
-
-function moveDirSafe(srcDir: string, destDir: string): void {
-  try {
-    fs.renameSync(srcDir, destDir);
-  } catch {
-    copyDirRecursive(srcDir, destDir);
-    fs.rmSync(srcDir, { recursive: true, force: true });
-  }
+  // 同卷重命名失败时不做递归复制，避免留下半份原目录。
+  return fs.mkdtempSync(path.join(workspacePath, '.workbench-restore-tmp-' + suffix + '-'));
 }
 
 export async function restoreWorkspaceZip(
@@ -543,10 +504,7 @@ export async function restoreWorkspaceZip(
     }
 
     const normalizedEntries: Array<{ relPath: string; zipName: string }> = [];
-    let hasRecognizedMarker = false;
     for (const zipName of rawNames) {
-      const entry = zip.files[zipName];
-      if (entry.dir) continue;
       let rel = zipName.replace(/\\/g, '/').replace(/^\/+/, '');
       if (stripPrefix && rel.startsWith(stripPrefix)) {
         rel = rel.slice(stripPrefix.length);
@@ -557,17 +515,16 @@ export async function restoreWorkspaceZip(
       }
       const firstSeg = rel.split('/')[0];
       if (WORKSPACE_MANAGED_DIRS.includes(firstSeg as (typeof WORKSPACE_MANAGED_DIRS)[number])) {
-        hasRecognizedMarker = true;
+        normalizedEntries.push({ relPath: rel, zipName });
       }
-      normalizedEntries.push({ relPath: rel, zipName });
     }
 
-    if (!hasRecognizedMarker || normalizedEntries.length === 0) {
-      throw new Error('该 ZIP 不是有效的 DeskIsle 工作区备份包');
+    if (!normalizedEntries.some(({ relPath }) => relPath === '.workbench/workbench.sqlite')) {
+      throw new Error('该 ZIP 不是有效的 DeskIsle 工作区备份包，缺少工作区数据库');
     }
 
     // Stage extraction inside workspace (same volume) first so entire ZIP is validated before touching live data
-    const stamp = formatLocalDateStamp();
+    const stamp = formatLocalDateStamp() + '-' + Date.now();
     const stagingDir = makeRestoreTempDir(workspacePath, 'stage');
     const preBackupDir =
       options?.preBackupDir ?? path.join(path.dirname(workspacePath), 'DeskIsle-恢复前备份');
@@ -577,71 +534,58 @@ export async function restoreWorkspaceZip(
     try {
       for (const item of normalizedEntries) {
         const dest = resolveSafeSubPath(stagingDir, item.relPath, { requireChild: true });
+        if (zip.files[item.zipName].dir) {
+          fs.mkdirSync(dest, { recursive: true });
+          continue;
+        }
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         const data = await zip.files[item.zipName].async('nodebuffer');
         fs.writeFileSync(dest, data);
         restoredFiles++;
       }
 
-      // Create automatic safety backup of current workspace before swapping
+      const stagedFile = path.join(stagingDir, '.workbench', 'workbench.sqlite');
+      await LocalDatabase.validateBackup(stagedFile);
+      const stagedDb = await LocalDatabase.open(stagedFile);
+      let indexed;
+      try {
+        indexed = reindexWorkspace(stagingDir, stagedDb);
+        stagedDb.persistNow();
+      } finally {
+        stagedDb.close(false);
+      }
+
       await exportWorkspaceZip(workspacePath, preBackupPath);
-
-      // Release SQLite handle before replacing .workbench/workbench.sqlite
-      closeDatabase();
-
-      // Swap managed directories safely on same volume
       const rollbackDir = makeRestoreTempDir(workspacePath, 'rollback');
+      const moves: Array<{ from: string; to: string }> = [];
+      const move = (from: string, to: string) => {
+        fs.renameSync(from, to);
+        moves.push({ from, to });
+      };
       let rollbackCleanupAllowed = false;
       try {
+        // SQL.js 在内存中运行，直到新数据库打开成功才释放原实例。
+        getDb().persistNow();
         for (const dirName of WORKSPACE_MANAGED_DIRS) {
           const liveDir = path.join(workspacePath, dirName);
-          const backupLiveDir = path.join(rollbackDir, dirName);
-          if (fs.existsSync(liveDir)) {
-            moveDirSafe(liveDir, backupLiveDir);
-          }
-          const stagedSub = path.join(stagingDir, dirName);
-          if (fs.existsSync(stagedSub)) {
-            moveDirSafe(stagedSub, liveDir);
-          }
+          if (fs.existsSync(liveDir)) move(liveDir, path.join(rollbackDir, dirName));
+          move(path.join(stagingDir, dirName), liveDir);
         }
-
-        ensureWorkspaceDirs(workspacePath);
         await initDatabase(workspacePath);
-        const indexed = reindexWorkspace(workspacePath);
         rollbackCleanupAllowed = true;
-        return {
-          ok: true,
-          restoredFiles,
-          preBackupPath,
-          notes: indexed.notes,
-          diagrams: indexed.diagrams,
-        };
+        return { ok: true, restoredFiles, preBackupPath, ...indexed };
       } catch (swapErr) {
-        // Roll back to pre-restore state on any failure; keep rollbackDir until rollback succeeds
-        try {
-          closeDatabase();
-        } catch {
-          // ignore
-        }
-        try {
-          for (const dirName of WORKSPACE_MANAGED_DIRS) {
-            const liveDir = path.join(workspacePath, dirName);
-            const backupLiveDir = path.join(rollbackDir, dirName);
-            if (fs.existsSync(liveDir)) {
-              fs.rmSync(liveDir, { recursive: true, force: true });
-            }
-            if (fs.existsSync(backupLiveDir)) {
-              moveDirSafe(backupLiveDir, liveDir);
-            }
+        const failures: string[] = [];
+        for (const { from, to } of moves.reverse()) {
+          try {
+            fs.renameSync(to, from);
+          } catch (err) {
+            failures.push(String(err));
           }
-          ensureWorkspaceDirs(workspacePath);
-          await initDatabase(workspacePath);
-          reindexWorkspace(workspacePath);
-          rollbackCleanupAllowed = true;
-        } catch (rollbackErr) {
-          console.error('[workspace] Rollback after failed restore encountered error:', rollbackErr);
         }
-        throw swapErr;
+        rollbackCleanupAllowed = failures.length === 0;
+        const warning = failures.length ? '。回滚未完成，请保留 ' + rollbackDir + '：' + failures.join('，') : '';
+        throw new Error('恢复失败：' + String(swapErr) + '。恢复前备份：' + preBackupPath + warning);
       } finally {
         if (rollbackCleanupAllowed) {
           try {
