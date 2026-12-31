@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { NotesView } from '../src/modules/notes/NotesView';
+import { MindMapView } from '../src/modules/mindmap/MindMapView';
+import { FlowchartView } from '../src/modules/flowchart/FlowchartView';
 import { useAppStore } from '../src/store/useAppStore';
 import { usePomodoroStore } from '../src/store/usePomodoroStore';
 import { useFocusMusicStore } from '../src/store/useFocusMusicStore';
@@ -114,6 +116,33 @@ it('[03] waits for a failed in-flight save and retries without dropping newer ed
   await click('DocB');
   expect(save.mock.calls.at(-1)?.[0]).toMatchObject({ path: 'A.md', title: 'latest' });
   expect(title().value).toBe('DocB');
+});
+
+it.each(['mindmap', 'flowchart'] as const)('[19] honors target for %s in either response order', async module => {
+  for (const listFirst of [true, false]) {
+    const calls: string[] = [];
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const get = async (id: string) => {
+      calls.push(id);
+      if (listFirst) await wait;
+      return { id, title: 'Map ' + id, root: { id: 'root', text: id, children: [] },
+        theme: 'indigo', layout: 'logic', nodes: [], edges: [] };
+    };
+    Object.assign(window.workbenchAPI, { diagrams: {
+      list: async () => {
+        if (!listFirst) await wait;
+        return ['a', 'b'].map(id => ({ id, title: 'Map ' + id, item_count: 1 }));
+      },
+      getMindMap: get, getFlowchart: get,
+    } });
+    app().navigateTo({ module, diagramId: 'b' });
+    await act(async () => root.render(module === 'mindmap' ? <MindMapView /> : <FlowchartView />));
+    await act(async () => release());
+    expect(calls).toEqual(['b']);
+    expect(document.querySelector('input')?.value).toBe('Map b');
+    await act(async () => root.render(null));
+  }
 });
 
 it('[13/21] rejects idle saves, blocks switches mid-session and prevents starts during a switch', async () => {

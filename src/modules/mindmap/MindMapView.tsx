@@ -155,12 +155,7 @@ export const MindMapView: React.FC = () => {
 
   useEffect(() => {
     loadList().then((items) => {
-      const nav = consumePendingNavigation();
-      if (nav?.module === 'mindmap' && nav.diagramId) {
-        openDoc(nav.diagramId);
-        return;
-      }
-      if (!docRef.current && items.length > 0) openDoc(items[0].id);
+      if (openSeqRef.current === 0 && !docRef.current && items.length > 0) void openDoc(items[0].id);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diagramsVersion]);
