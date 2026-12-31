@@ -1,0 +1,8 @@
+node_modules/
+.agent-teams/
+dist/
+dist-electron/
+release/
+WorkbenchData/
+*.log
+Thumbs.db
