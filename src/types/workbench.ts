@@ -694,7 +694,8 @@ export interface WorkbenchAPI {
         sort_order: number;
       }>
     ) => Promise<TodoItem>;
-    remove: (id: number) => Promise<void>;
+    remove: (id: number) => Promise<string>;
+    restore: (token: string) => Promise<TodoItem>;
     clearCompleted: () => Promise<{ deletedCount: number }>;
     addSubtask: (todoId: number, title: string) => Promise<TodoItem>;
     toggleSubtask: (subtaskId: number, done: boolean) => Promise<TodoItem>;

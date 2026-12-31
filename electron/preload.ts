@@ -61,6 +61,7 @@ const api = {
     create: (payload: unknown) => ipcRenderer.invoke('todo:create', payload),
     update: (id: number, patch: unknown) => ipcRenderer.invoke('todo:update', id, patch),
     remove: (id: number) => ipcRenderer.invoke('todo:remove', id),
+    restore: (token: string) => ipcRenderer.invoke('todo:restore', token),
     clearCompleted: () => ipcRenderer.invoke('todo:clearCompleted'),
     addSubtask: (todoId: number, title: string) => ipcRenderer.invoke('todo:addSubtask', todoId, title),
     toggleSubtask: (subtaskId: number, done: boolean) => ipcRenderer.invoke('todo:toggleSubtask', subtaskId, done),

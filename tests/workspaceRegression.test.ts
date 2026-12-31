@@ -10,9 +10,17 @@ import {
   exportWorkspaceZip,
   restoreWorkspaceZip,
 } from '../electron/workspace';
+import {
+  createGoal,
+  getGoalById,
+  spawnDailyTodoFromGoal,
+  updateTodo,
+  registerTodoIpc,
+} from '../electron/ipc/todo.ipc';
 import { registerSystemIpc } from '../electron/ipc/system.ipc';
 import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../electron/config';
 import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
+import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
 import { registerNotesIpc, readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 
 let root = '',
@@ -191,6 +199,47 @@ it('[10b] workspace backup contains empty note folders', async () => {
   expect(fs.existsSync(path.join(ws, 'notes', 'study'))).toBe(true);
 });
 
+it('[11] goal progress is reversible after hitting the cap', () => {
+  const db = getDb();
+  const g = createGoal(db, { title: 'Plan', target_value: 100, current_value: 98, step: 10 });
+  const t = spawnDailyTodoFromGoal(db, g.id);
+  updateTodo(db, t.id, { status: 'done' });
+  expect(getGoalById(db, g.id).current_value).toBe(100);
+  updateTodo(db, t.id, { status: 'todo' });
+  expect(getGoalById(db, g.id).current_value).toBe(98);
+  const other = createGoal(db, { title: 'Other', target_value: 50, current_value: 49 });
+  updateTodo(db, t.id, { status: 'done' });
+  updateTodo(db, t.id, { goal_increment: 5 });
+  expect(getGoalById(db, g.id).current_value).toBe(100);
+  updateTodo(db, t.id, { goal_id: other.id });
+  expect(getGoalById(db, g.id).current_value).toBe(98);
+  expect(getGoalById(db, other.id).current_value).toBe(50);
+  updateTodo(db, t.id, { status: 'todo' });
+  expect(getGoalById(db, other.id).current_value).toBe(49);
+  expect(db.get('SELECT SUM(delta) AS net FROM todo_goal_logs')).toEqual({ net: 0 });
+});
+it('[12] undo deleted todo retains link to session', () => {
+  registerTodoIpc();
+  registerPomodoroIpc();
+  const item = handlers['todo:create'](null, { title: 'read', subtasks: ['one'] });
+  const now = new Date().toISOString();
+  const session = handlers['pomodoro:recordSession'](null, {
+    todo_id: item.id,
+    mode: 'focus',
+    duration_seconds: 1500,
+    started_at: now,
+    ended_at: now,
+    completed: true,
+  });
+  const token = handlers['todo:remove'](null, item.id);
+  const restored = handlers['todo:restore'](null, token);
+  expect(restored.id).toBe(item.id);
+  expect(restored.created_at).toBe(item.created_at);
+  expect(restored.subtasks).toEqual(item.subtasks);
+  expect(() => handlers['todo:restore'](null, token)).toThrow('过期');
+  handlers['pomodoro:deleteSession'](null, session.id);
+  expect(handlers['todo:list'](null)[0].actual_minutes).toBe(0);
+});
 it('[14] corrects legacy rounded totals only when original sessions exist', async () => {
   const db = getDb();
   db.exec(`

@@ -121,29 +121,7 @@ export const TodoDetailDrawer: React.FC<TodoDetailDrawerProps> = ({
   };
 
   const handleDelete = async () => {
-    const snapshot = {
-      title: todo.title,
-      description: todo.description,
-      category: todo.category,
-      tags: todo.tags,
-      priority: todo.priority,
-      due_date: todo.due_date,
-      estimated_pomodoros: todo.estimated_pomodoros,
-      linked_note_path: todo.linked_note_path,
-      goal_id: todo.goal_id,
-      goal_increment: todo.goal_increment,
-      status: todo.status,
-      completed_at: todo.completed_at,
-      actual_pomodoros: todo.actual_pomodoros,
-      actual_minutes: todo.actual_minutes,
-      subtasks_with_state: todo.subtasks.map((s) => ({
-        title: s.title,
-        done: Boolean(s.done),
-      })),
-      skipGoalSync: true,
-    };
-
-    await window.workbenchAPI.todo.remove(todo.id);
+    const undoToken = await window.workbenchAPI.todo.remove(todo.id);
     const pomo = usePomodoroStore.getState();
     if (pomo.boundTodoId === todo.id) {
       pomo.bindTodo(null, '');
@@ -156,7 +134,12 @@ export const TodoDetailDrawer: React.FC<TodoDetailDrawerProps> = ({
       action: {
         label: '撤销',
         onClick: async () => {
-          await window.workbenchAPI.todo.create(snapshot);
+          try {
+            await window.workbenchAPI.todo.restore(undoToken);
+          } catch (error) {
+            pushToast('无法撤销删除：' + String(error), 'error');
+            return;
+          }
           bumpTodos();
           bumpCheckin();
         },

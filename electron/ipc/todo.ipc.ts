@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ipcMain } from 'electron';
 import { getDb, type LocalDatabase } from '../db/database';
 
@@ -48,6 +49,7 @@ interface RawTodoRow {
   linked_note_path: string | null;
   goal_id: number | null;
   goal_increment: number;
+  goal_credited: number;
   sort_order: number;
   completed_at: string | null;
   created_at: string;
@@ -543,7 +545,7 @@ export function advanceGoal(
 }
 
 export function removeGoal(db: LocalDatabase, id: number): void {
-  db.run('UPDATE todos SET goal_id = NULL WHERE goal_id = ?', [id]);
+  db.run('UPDATE todos SET goal_id = NULL, goal_credited = 0 WHERE goal_id = ?', [id]);
   db.run('DELETE FROM todo_goal_logs WHERE goal_id = ?', [id]);
   db.run('DELETE FROM todo_goals WHERE id = ?', [id], true);
 }
@@ -740,7 +742,23 @@ function syncTodayCheckinCompletedTodos(db: LocalDatabase): void {
   db.run('UPDATE checkins SET completed_todos = ? WHERE date = ?', [count, today]);
 }
 
+function creditTodo(db: LocalDatabase, id: number, goalId: number, increment: number, title: string, today?: string) {
+  const goal = db.get<{ current_value: number }>('SELECT current_value FROM todo_goals WHERE id = ?', [goalId]);
+  if (!goal) return;
+  const next = advanceGoal(db, goalId, increment, '完成待办：' + title, today);
+  db.run('UPDATE todos SET goal_credited = ? WHERE id = ?', [next.current_value - goal.current_value, id]);
+}
+
 export function updateTodo(
+  db: LocalDatabase,
+  id: number,
+  patch: Record<string, unknown>,
+  todayOverride?: string
+) {
+  return db.transaction(() => applyTodoUpdate(db, id, patch, todayOverride));
+}
+
+function applyTodoUpdate(
   db: LocalDatabase,
   id: number,
   patch: Record<string, unknown>,
@@ -818,48 +836,15 @@ export function updateTodo(
     true
   );
 
-  // Bidirectional status ↔ long-term goal sync
-  const prevGoalId =
-    existing.goal_id !== null && existing.goal_id !== undefined ? Number(existing.goal_id) : null;
-  const prevGoalInc = Math.max(1, Number(existing.goal_increment || 1));
-
-  if (patch.status !== undefined && existing.status !== status) {
-    if (existing.status === 'todo' && status === 'done' && nextGoalId) {
-      const goalExists = db.get<{ id: number }>('SELECT id FROM todo_goals WHERE id = ?', [nextGoalId]);
-      if (goalExists) {
-        advanceGoal(db, nextGoalId, nextGoalIncrement, `完成待办：${nextTitle}`, todayOverride);
-      }
-    } else if (existing.status === 'done' && status === 'todo' && prevGoalId) {
-      const goalExists = db.get<{ id: number }>('SELECT id FROM todo_goals WHERE id = ?', [prevGoalId]);
-      if (goalExists) {
-        advanceGoal(db, prevGoalId, -prevGoalInc, `撤回待办：${existing.title}`, todayOverride);
-      }
+  const changed = existing.status !== status || existing.goal_id !== nextGoalId ||
+    existing.goal_increment !== nextGoalIncrement;
+  if (changed) {
+    if (existing.status === 'done' && existing.goal_id && existing.goal_credited > 0) {
+      advanceGoal(db, existing.goal_id, -existing.goal_credited, '撤回待办：' + existing.title, todayOverride);
     }
-  } else if (existing.status === 'done' && status === 'done') {
-    if (prevGoalId !== nextGoalId) {
-      if (prevGoalId) {
-        const oldGoalExists = db.get<{ id: number }>('SELECT id FROM todo_goals WHERE id = ?', [prevGoalId]);
-        if (oldGoalExists) {
-          advanceGoal(db, prevGoalId, -prevGoalInc, `解除关联待办：${existing.title}`, todayOverride);
-        }
-      }
-      if (nextGoalId) {
-        const newGoalExists = db.get<{ id: number }>('SELECT id FROM todo_goals WHERE id = ?', [nextGoalId]);
-        if (newGoalExists) {
-          advanceGoal(db, nextGoalId, nextGoalIncrement, `关联已完成待办：${nextTitle}`, todayOverride);
-        }
-      }
-    } else if (nextGoalId && prevGoalInc !== nextGoalIncrement) {
-      const goalExists = db.get<{ id: number }>('SELECT id FROM todo_goals WHERE id = ?', [nextGoalId]);
-      if (goalExists) {
-        advanceGoal(
-          db,
-          nextGoalId,
-          nextGoalIncrement - prevGoalInc,
-          `调整已完成待办步长：${nextTitle}`,
-          todayOverride
-        );
-      }
+    db.run('UPDATE todos SET goal_credited = 0 WHERE id = ?', [id]);
+    if (status === 'done' && nextGoalId) {
+      creditTodo(db, id, nextGoalId, nextGoalIncrement, nextTitle, todayOverride);
     }
   }
 
@@ -1095,65 +1080,64 @@ export function registerTodoIpc(): void {
       const initialActualPomodoros = Math.max(0, Math.round(Number(payload.actual_pomodoros || 0)));
       const initialActualMinutes = Math.max(0, Math.round(Number(payload.actual_minutes || 0)));
 
-      const res = db.run(
-        `INSERT INTO todos
-         (title, description, category, tags_json, priority, due_date, status, estimated_pomodoros, actual_pomodoros, actual_minutes, linked_note_path, goal_id, goal_increment, sort_order, completed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          title.slice(0, 200),
-          payload.description || '',
-          (payload.category || '学习').trim() || '学习',
-          JSON.stringify(payload.tags || []),
-          payload.priority || 'medium',
-          payload.due_date === undefined ? formatDate(new Date()) : payload.due_date,
-          initialStatus,
-          clampEstimatedPomodoros(payload.estimated_pomodoros, 1),
-          initialActualPomodoros,
-          initialActualMinutes,
-          payload.linked_note_path ?? null,
-          goalId,
-          goalIncrement,
-          Number(minOrder?.m || 0) - 1,
-          initialCompletedAt,
-          now,
-          now,
-        ],
-        true
-      );
-      if (Array.isArray(payload.subtasks_with_state) && payload.subtasks_with_state.length > 0) {
-        payload.subtasks_with_state
-          .map((s) => ({ title: String(s.title || '').trim(), done: Boolean(s.done) }))
-          .filter((s) => s.title)
-          .forEach((s, idx) => {
-            db.run(
-              'INSERT INTO todo_subtasks (todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, ?, ?)',
-              [res.lastInsertRowid, s.title, s.done ? 1 : 0, idx, now]
-            );
-          });
-        db.persistNow();
-      } else if (Array.isArray(payload.subtasks)) {
-        payload.subtasks
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .forEach((s, idx) => {
-            db.run(
-              'INSERT INTO todo_subtasks (todo_id, title, done, sort_order, created_at) VALUES (?, ?, 0, ?, ?)',
-              [res.lastInsertRowid, s, idx, now]
-            );
-          });
-        db.persistNow();
-      }
-      if (initialStatus === 'done' && goalId && !payload.skipGoalSync) {
-        const goalExists = db.get<{ id: number }>('SELECT id FROM todo_goals WHERE id = ?', [goalId]);
-        if (goalExists) {
-          advanceGoal(db, goalId, goalIncrement, `完成待办：${title.slice(0, 200)}`);
+      return db.transaction(() => {
+        const res = db.run(
+          `INSERT INTO todos
+           (title, description, category, tags_json, priority, due_date, status, estimated_pomodoros, actual_pomodoros, actual_minutes, linked_note_path, goal_id, goal_increment, sort_order, completed_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            title.slice(0, 200),
+            payload.description || '',
+            (payload.category || '学习').trim() || '学习',
+            JSON.stringify(payload.tags || []),
+            payload.priority || 'medium',
+            payload.due_date === undefined ? formatDate(new Date()) : payload.due_date,
+            initialStatus,
+            clampEstimatedPomodoros(payload.estimated_pomodoros, 1),
+            initialActualPomodoros,
+            initialActualMinutes,
+            payload.linked_note_path ?? null,
+            goalId,
+            goalIncrement,
+            Number(minOrder?.m || 0) - 1,
+            initialCompletedAt,
+            now,
+            now,
+          ],
+          true
+        );
+        if (Array.isArray(payload.subtasks_with_state) && payload.subtasks_with_state.length > 0) {
+          payload.subtasks_with_state
+            .map((s) => ({ title: String(s.title || '').trim(), done: Boolean(s.done) }))
+            .filter((s) => s.title)
+            .forEach((s, idx) => {
+              db.run(
+                'INSERT INTO todo_subtasks (todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, ?, ?)',
+                [res.lastInsertRowid, s.title, s.done ? 1 : 0, idx, now]
+              );
+            });
+          db.persistNow();
+        } else if (Array.isArray(payload.subtasks)) {
+          payload.subtasks
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((s, idx) => {
+              db.run(
+                'INSERT INTO todo_subtasks (todo_id, title, done, sort_order, created_at) VALUES (?, ?, 0, ?, ?)',
+                [res.lastInsertRowid, s, idx, now]
+              );
+            });
+          db.persistNow();
         }
-      }
-      if (initialStatus === 'done') {
-        syncTodayCheckinCompletedTodos(db);
-        db.persistNow();
-      }
-      return getTodoById(db, res.lastInsertRowid);
+        if (initialStatus === 'done' && goalId && !payload.skipGoalSync) {
+          creditTodo(db, res.lastInsertRowid, goalId, goalIncrement, title.slice(0, 200));
+        }
+        if (initialStatus === 'done') {
+          syncTodayCheckinCompletedTodos(db);
+          db.persistNow();
+        }
+        return getTodoById(db, res.lastInsertRowid);
+      });
     }
   );
 
@@ -1161,13 +1145,45 @@ export function registerTodoIpc(): void {
     return updateTodo(getDb(), id, patch);
   });
 
+  // 撤销凭据仅由主进程持有快照，切换或恢复数据库后自动失效。
+  const deleted = new Map<string, { db: LocalDatabase; todo: RawTodoRow; subtasks: RawSubtaskRow[] }>();
   ipcMain.handle('todo:remove', (_e, id: number) => {
     const db = getDb();
+    const todo = db.get<RawTodoRow>('SELECT * FROM todos WHERE id = ?', [id]);
+    if (!todo) throw new Error('待办已删除');
+    const subtasks = db.all<RawSubtaskRow>('SELECT * FROM todo_subtasks WHERE todo_id = ?', [id]);
     db.transaction(() => {
       db.run('DELETE FROM todo_subtasks WHERE todo_id = ?', [id]);
-      db.run('DELETE FROM todos WHERE id = ?', [id], true);
+      db.run('DELETE FROM todos WHERE id = ?', [id]);
       syncTodayCheckinCompletedTodos(db);
     });
+    const token = randomUUID();
+    deleted.set(token, { db, todo, subtasks });
+    setTimeout(() => deleted.delete(token), 60_000).unref();
+    return token;
+  });
+
+  ipcMain.handle('todo:restore', (_e, token: string) => {
+    const db = getDb();
+    const snapshot = deleted.get(token);
+    if (!snapshot || snapshot.db !== db) throw new Error('撤销已过期或工作区已切换');
+    const { todo, subtasks } = snapshot;
+    const restored = db.transaction(() => {
+      // SELECT * 与 INSERT 使用同一数据库实例的列顺序，保留原 ID、创建时间及实际入账值。
+      const restoreRow = (table: 'todos' | 'todo_subtasks', row: RawTodoRow | RawSubtaskRow) => {
+        const values = Object.values(row);
+        db.run(`INSERT INTO ${table} VALUES (${values.map(() => '?').join(', ')})`, values);
+      };
+      restoreRow('todos', todo);
+      for (const child of subtasks) restoreRow('todo_subtasks', child);
+      if (todo.goal_id && !db.get('SELECT id FROM todo_goals WHERE id = ?', [todo.goal_id])) {
+        db.run('UPDATE todos SET goal_id = NULL, goal_credited = 0 WHERE id = ?', [todo.id]);
+      }
+      syncTodayCheckinCompletedTodos(db);
+      return getTodoById(db, todo.id);
+    });
+    deleted.delete(token);
+    return restored;
   });
 
   ipcMain.handle('todo:clearCompleted', () => clearCompletedTodos(getDb()));
