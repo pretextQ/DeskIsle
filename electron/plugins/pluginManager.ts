@@ -490,10 +490,24 @@ export function installPluginFromFolder(
   };
 }
 
+type CatalogExpectation = { version: string; permissions: PluginPermission[] };
+
+function catalogMismatch(manifest: PluginManifest, expected: CatalogExpectation): string | null {
+  if (manifest.version !== expected.version) {
+    return `插件包版本 ${manifest.version} 与目录版本 ${expected.version} 不匹配，已取消安装`;
+  }
+  const added = manifest.permissions.filter(p => !expected.permissions.includes(p));
+  const missing = expected.permissions.filter(p => !manifest.permissions.includes(p));
+  if (!added.length && !missing.length) return null;
+  return '插件权限与目录不一致，已取消安装。' +
+    (added.length ? '额外权限：' + added.join('、') : '') +
+    (missing.length ? ' 缺少权限：' + missing.join('、') : '');
+}
+
 export async function installPluginFromZip(
   workspacePath: string,
   zipFilePath: string,
-  options?: { expectedId?: string }
+  options?: { expectedId?: string; catalog?: CatalogExpectation }
 ): Promise<{ ok: true; plugin: InstalledPlugin } | { ok: false; error: string }> {
   let zip: JSZip;
   try {
@@ -531,6 +545,11 @@ export async function installPluginFromZip(
       ok: false,
       error: `下载插件 ID「${manifest.id}」与目录项「${options.expectedId}」不匹配`,
     };
+  }
+
+  if (options?.catalog) {
+    const error = catalogMismatch(manifest, options.catalog);
+    if (error) return { ok: false, error };
   }
 
   const extractEntries: Array<{ fullName: string; cleanRel: string }> = [];
@@ -589,10 +608,15 @@ export async function installPluginFromZip(
 
 export function installExamplePlugin(
   workspacePath: string,
-  exampleId: string
+  exampleId: string,
+  catalog?: CatalogExpectation
 ): { ok: true; plugin: InstalledPlugin } | { ok: false; error: string } {
   const found = BUILTIN_EXAMPLE_PLUGINS.find((p) => p.manifest.id === exampleId);
   if (!found) return { ok: false, error: `未找到示例插件：${exampleId}` };
+  if (catalog) {
+    const error = catalogMismatch(found.manifest, catalog);
+    if (error) return { ok: false, error };
+  }
   return installPluginFromBundle(workspacePath, found);
 }
 

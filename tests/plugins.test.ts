@@ -224,6 +224,13 @@ describe('plugin lifecycle & SQLite KV migration v2', () => {
     pluginKvSet('ebbinghaus-flashcards', 'cards', [{ id: 'keep-me' }]);
 
     seedExamplePluginsIfNeeded(ws);
+    const manifestFile = path.join(oldDir, 'manifest.json');
+    const prior = JSON.parse(fs.readFileSync(manifestFile, 'utf-8'));
+    expect(prior.version).toBe('1.0.0');
+    // Automatic migration can proceed only if the existing grant covers the new package.
+    prior.permissions.push('notes:read', 'notes:write');
+    fs.writeFileSync(manifestFile, JSON.stringify(prior));
+    seedExamplePluginsIfNeeded(ws);
     const upgraded = listInstalledPlugins(ws, []).find(
       (p) => p.manifest.id === 'ebbinghaus-flashcards'
     );

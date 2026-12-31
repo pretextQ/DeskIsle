@@ -21,9 +21,11 @@ import { registerSystemIpc } from '../electron/ipc/system.ipc';
 import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../electron/config';
 import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
 import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
+import { registerPluginsIpc } from '../electron/ipc/plugins.ipc';
 import { registerDiagramsIpc } from '../electron/ipc/diagrams.ipc';
 import { registerNotesIpc, readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 import { markdownToMindMap, mindMapToMarkdown } from '../src/modules/mindmap/markdownBridge';
+import { installPluginFromBundle } from '../electron/plugins/pluginManager';
 
 let root = '',
   ws = '',
@@ -309,4 +311,25 @@ it('[17] failed diagram deletion must not report success', () => {
   expect(handlers['diagrams:list'](null)).toHaveLength(1);
   reindexWorkspace(ws);
   expect(handlers['diagrams:list'](null)).toHaveLength(1);
+});
+
+it('[16] update keeps plugin disabled', async () => {
+  registerPluginsIpc({ getWorkspacePath: () => ws } as any);
+  const id = 'daily-micro-habits';
+  installPluginFromBundle(ws, {
+    manifest: { id, version: '1.0.0', name: 'Old', entry: 'index.html' },
+    files: { 'index.html': 'hi' },
+  } as any);
+  handlers['plugins:setEnabled'](null, id, false);
+  expect(loadConfig().disabledPlugins).toContain(id);
+  const { dialog } = await import('electron');
+  const item = (await handlers['plugins:fetchCatalog']()).plugins.find((p: { id: string }) => p.id === id);
+  vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
+  const canceled = await handlers['plugins:installFromCatalog'](null, item);
+  expect(canceled.error).toContain('取消');
+  expect(handlers['plugins:list']()[0].manifest.version).toBe('1.0.0');
+  vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+  const res = await handlers['plugins:installFromCatalog'](null, item);
+  expect(res.plugin?.manifest.version).toBeDefined();
+  expect(loadConfig().disabledPlugins).toContain(id);
 });

@@ -307,6 +307,8 @@ export const PluginCenterView: React.FC = () => {
         id: item.id,
         zipPath: item.zipPath,
         sha256: item.sha256,
+        version: item.version,
+        permissions: item.permissions,
       });
       if (res.error) {
         pushToast(res.error, 'error');
@@ -339,6 +341,8 @@ export const PluginCenterView: React.FC = () => {
             id: item.id,
             zipPath: item.zipPath,
             sha256: item.sha256,
+            version: item.version,
+            permissions: item.permissions,
           });
           if (res.plugin) successCount++;
           else failCount++;

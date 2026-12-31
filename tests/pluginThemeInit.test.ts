@@ -120,7 +120,7 @@ describe('seedExamplePluginsIfNeeded upgrades', () => {
           version: '1.0.0',
           author: 'StudyDesk Official',
           entry: 'index.html',
-          permissions: ['storage', 'toast', 'theme', 'navigate'],
+          permissions: ['storage', 'toast', 'theme', 'navigate', 'notes:read', 'notes:write'],
         }),
         'utf-8'
       );

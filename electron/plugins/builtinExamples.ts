@@ -128,6 +128,8 @@ export function seedExamplePluginsIfNeeded(workspacePath: string): void {
         const needsUpgrade =
           !existing.version || compareSemver(existing.version, example.manifest.version) < 0;
         if (isOfficialAuthor && needsUpgrade) {
+          // 扩权升级留给插件中心，由用户确认。
+          if (example.manifest.permissions.some(p => !existing.permissions?.includes(p))) continue;
           const entryName =
             typeof existing.entry === 'string' && existing.entry.trim()
               ? existing.entry.trim()

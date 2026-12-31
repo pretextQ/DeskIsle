@@ -407,14 +407,19 @@ export async function fetchOfficialPluginCatalog(options?: {
   };
 }
 
+export type CatalogInstallRequest = Pick<OfficialPluginCatalogItem, 'id' | 'version' | 'permissions' | 'zipPath' | 'sha256'>;
+
 export async function installOfficialCatalogPlugin(
   workspacePath: string,
-  item: { id: string; zipPath: string; sha256?: string },
+  item: CatalogInstallRequest,
   options?: {
     fetcher?: CatalogFetcher;
     localCatalogDir?: string;
   }
 ): Promise<{ ok: true; plugin: InstalledPlugin; sourceLabel: string } | { ok: false; error: string }> {
+  if (!item.version || !Array.isArray(item.permissions)) {
+    return { ok: false, error: '缺少目录版本或权限信息，请刷新插件目录' };
+  }
   const cleanId = String(item.id || '').trim();
   const cleanZipPath = String(item.zipPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
   if (!PLUGIN_ID_RE.test(cleanId)) {
@@ -445,7 +450,7 @@ export async function installOfficialCatalogPlugin(
     const tmpZip = path.join(os.tmpdir(), `deskisle-plugin-${cleanId}-${crypto.randomUUID()}.zip`);
     try {
       fs.writeFileSync(tmpZip, buf);
-      const res = await installPluginFromZip(workspacePath, tmpZip, { expectedId: cleanId });
+      const res = await installPluginFromZip(workspacePath, tmpZip, { expectedId: cleanId, catalog: item });
       if (!res.ok) return res;
       return { ok: true as const, plugin: res.plugin, sourceLabel };
     } finally {
@@ -467,7 +472,7 @@ export async function installOfficialCatalogPlugin(
   }
 
   if (!pluginRepository && !localDir) {
-    const installed = installExamplePlugin(workspacePath, cleanId);
+    const installed = installExamplePlugin(workspacePath, cleanId, item);
     return installed.ok ? { ...installed, sourceLabel: '内置插件' } : installed;
   }
   if (!expectedSha) {

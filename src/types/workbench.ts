@@ -799,6 +799,8 @@ export interface WorkbenchAPI {
       id: string;
       zipPath: string;
       sha256?: string;
+      version: string;
+      permissions: PluginPermission[];
     }) => Promise<{ plugin?: InstalledPlugin; sourceLabel?: string; error?: string }>;
     uninstall: (id: string, options?: { purgeData?: boolean }) => Promise<void>;
     openFolder: (id?: string) => Promise<void>;

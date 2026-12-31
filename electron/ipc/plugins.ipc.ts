@@ -14,6 +14,7 @@ import {
   uninstallPlugin,
 } from '../plugins/pluginManager';
 import {
+  type CatalogInstallRequest,
   fetchOfficialPluginCatalog,
   installOfficialCatalogPlugin,
 } from '../plugins/pluginCatalog';
@@ -44,12 +45,6 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     if (res.canceled || !res.filePaths.length) return { canceled: true };
     const installed = installPluginFromFolder(ctx.getWorkspacePath(), res.filePaths[0]);
     if (!installed.ok) return { error: installed.error };
-    const cfg = loadConfig();
-    if (cfg.disabledPlugins.includes(installed.plugin.manifest.id)) {
-      updateConfig({
-        disabledPlugins: cfg.disabledPlugins.filter((id) => id !== installed.plugin.manifest.id),
-      });
-    }
     return { plugin: installed.plugin };
   });
 
@@ -62,36 +57,18 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     if (res.canceled || !res.filePaths.length) return { canceled: true };
     const installed = await installPluginFromZip(ctx.getWorkspacePath(), res.filePaths[0]);
     if (!installed.ok) return { error: installed.error };
-    const cfg = loadConfig();
-    if (cfg.disabledPlugins.includes(installed.plugin.manifest.id)) {
-      updateConfig({
-        disabledPlugins: cfg.disabledPlugins.filter((id) => id !== installed.plugin.manifest.id),
-      });
-    }
     return { plugin: installed.plugin };
   });
 
   ipcMain.handle('plugins:installFromBundle', (_e, bundle: PluginBundlePayload) => {
     const installed = installPluginFromBundle(ctx.getWorkspacePath(), bundle);
     if (!installed.ok) return { error: installed.error };
-    const cfg = loadConfig();
-    if (cfg.disabledPlugins.includes(installed.plugin.manifest.id)) {
-      updateConfig({
-        disabledPlugins: cfg.disabledPlugins.filter((id) => id !== installed.plugin.manifest.id),
-      });
-    }
     return { plugin: installed.plugin };
   });
 
   ipcMain.handle('plugins:installExample', (_e, exampleId: string) => {
     const installed = installExamplePlugin(ctx.getWorkspacePath(), exampleId);
     if (!installed.ok) return { error: installed.error };
-    const cfg = loadConfig();
-    if (cfg.disabledPlugins.includes(installed.plugin.manifest.id)) {
-      updateConfig({
-        disabledPlugins: cfg.disabledPlugins.filter((id) => id !== installed.plugin.manifest.id),
-      });
-    }
     return { plugin: installed.plugin };
   });
 
@@ -101,15 +78,26 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
 
   ipcMain.handle(
     'plugins:installFromCatalog',
-    async (_e, item: { id: string; zipPath: string; sha256?: string }) => {
-      const installed = await installOfficialCatalogPlugin(ctx.getWorkspacePath(), item);
-      if (!installed.ok) return { error: installed.error };
-      const cfg = loadConfig();
-      if (cfg.disabledPlugins.includes(installed.plugin.manifest.id)) {
-        updateConfig({
-          disabledPlugins: cfg.disabledPlugins.filter((id) => id !== installed.plugin.manifest.id),
+    async (_e, item: CatalogInstallRequest) => {
+      const workspace = ctx.getWorkspacePath();
+      const previous = listInstalledPlugins(workspace, []).find(p => p.manifest.id === item.id);
+      if (!Array.isArray(item.permissions)) return { error: '请刷新插件目录后重试' };
+      const added = previous ? item.permissions.filter(p => !previous.manifest.permissions.includes(p)) : [];
+      if (previous && added.length) {
+        const { response } = await dialog.showMessageBox({
+          type: 'question',
+          title: '确认插件新增权限',
+          message: `「${previous.manifest.name}」更新至 ${item.version} 将新增权限`,
+          detail: added.join('、'),
+          buttons: ['取消', '允许并更新'],
+          cancelId: 0,
+          defaultId: 0,
         });
+        if (response !== 1) return { error: '已取消插件更新' };
+        if (workspace !== ctx.getWorkspacePath()) return { error: '工作区已切换，已取消插件更新' };
       }
+      const installed = await installOfficialCatalogPlugin(workspace, item);
+      if (!installed.ok) return { error: installed.error };
       return { plugin: installed.plugin, sourceLabel: installed.sourceLabel };
     }
   );

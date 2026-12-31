@@ -102,15 +102,21 @@ describe('v1.4.0 official plugin catalog & safe uninstall', () => {
     // Tampered SHA-256 must be rejected
     const badInstall = await installOfficialCatalogPlugin(
       ws,
-      { id: vocab.id, zipPath: vocab.zipPath, sha256: '0'.repeat(64) },
+      { ...vocab, sha256: '0'.repeat(64) },
       { localCatalogDir: officialRepoDir }
     );
     expect(badInstall.ok).toBe(false);
 
+    for (const mismatch of [{ ...vocab, version: '2.0.0' }, { ...vocab, permissions: ['storage' as const] }]) {
+      const rejected = await installOfficialCatalogPlugin(ws, mismatch, { localCatalogDir: officialRepoDir });
+      expect(rejected.ok).toBe(false);
+      expect(listInstalledPlugins(ws, [])).toHaveLength(0);
+    }
+
     // Valid install succeeds
     const goodInstall = await installOfficialCatalogPlugin(
       ws,
-      { id: vocab.id, zipPath: vocab.zipPath, sha256: vocab.sha256 },
+      vocab,
       { localCatalogDir: officialRepoDir }
     );
     expect(goodInstall.ok).toBe(true);
@@ -120,7 +126,7 @@ describe('v1.4.0 official plugin catalog & safe uninstall', () => {
     pluginKvSet('vocab-notebook', 'v2_progress', { serendipity: { s: 4, d: 999999 } });
     const upgradeInstall = await installOfficialCatalogPlugin(
       ws,
-      { id: vocab.id, zipPath: vocab.zipPath, sha256: vocab.sha256 },
+      vocab,
       { localCatalogDir: officialRepoDir }
     );
     expect(upgradeInstall.ok).toBe(true);
