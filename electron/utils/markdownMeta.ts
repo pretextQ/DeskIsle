@@ -1,3 +1,5 @@
+import { isMap, isNode, parseDocument } from 'yaml';
+
 export interface ParsedMarkdownFile {
   frontmatter: Record<string, unknown>;
   body: string;
@@ -12,120 +14,54 @@ export interface ParsedMarkdownFile {
 }
 
 function escapeYamlString(val: string): string {
-  return String(val)
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\r/g, '\\r')
-    .replace(/\n/g, '\\n');
+  return JSON.stringify(String(val)).slice(1, -1);
 }
 
-function unquote(val: string): string {
-  const trimmed = val.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    const inner = trimmed.slice(1, -1);
-    return inner.replace(/\\(.)/g, (_match, ch: string) => {
-      if (ch === 'n') return '\n';
-      if (ch === 'r') return '\r';
-      if (ch === 't') return '\t';
-      if (ch === '"') return '"';
-      if (ch === '\\') return '\\';
-      return ch;
-    });
+const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+function parseFrontmatter(source: string): Record<string, unknown> {
+  try {
+    const doc = parseDocument(source);
+    if (!doc.errors.length && isMap(doc.contents)) return doc.toJS({ maxAliasCount: 50 });
+  } catch {
+    // 无法解析时仍可阅读正文，写回前会再次检查原文。
   }
-  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1).replace(/''/g, "'").replace(/\\'/g, "'");
-  }
-  return trimmed;
+  return {};
 }
 
-function parseInlineYamlArray(inner: string): string[] {
-  const items: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
-    if (quote === '"') {
-      current += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        quote = null;
-      }
-      continue;
-    }
-    if (quote === "'") {
-      current += ch;
-      if (ch === "'") {
-        if (inner[i + 1] === "'") {
-          current += "'";
-          i++;
-        } else {
-          quote = null;
-        }
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === ',') {
-      const val = unquote(current);
-      if (val) items.push(val);
-      current = '';
-      continue;
-    }
-    current += ch;
+// 仅替换托管字段的值，避免重新序列化用户的注释、嵌套字段和多行字符串。
+function patchFrontmatter(original: string, fields: string[]): string {
+  const doc = parseDocument(original);
+  if (doc.errors.length || (doc.contents && !isMap(doc.contents))) {
+    throw new Error('笔记头部 YAML 格式无效，请修正后再保存，原文件已保留');
   }
-
-  const tail = unquote(current);
-  if (tail) items.push(tail);
-  return items;
-}
-
-function parseSimpleYaml(yamlText: string): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  const lines = yamlText.split(/\r?\n/);
-  let currentArrayKey: string | null = null;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-
-    if (currentArrayKey && line.startsWith('- ')) {
-      const arr = (result[currentArrayKey] as unknown[]) || [];
-      arr.push(unquote(line.slice(2)));
-      result[currentArrayKey] = arr;
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  const additions: string[] = [];
+  for (const field of fields) {
+    const split = field.indexOf(':');
+    const key = field.slice(0, split);
+    const value = field.slice(split + 2);
+    if (isMap(doc.contents) && doc.contents.flow) {
+      doc.set(key, JSON.parse(value));
       continue;
     }
-    currentArrayKey = null;
-
-    const colonIdx = line.indexOf(':');
-    if (colonIdx <= 0) continue;
-    const key = line.slice(0, colonIdx).trim();
-    const rawVal = line.slice(colonIdx + 1).trim();
-
-    if (!rawVal) {
-      result[key] = [];
-      currentArrayKey = key;
-    } else if (rawVal === 'true') {
-      result[key] = true;
-    } else if (rawVal === 'false') {
-      result[key] = false;
-    } else if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
-      const inner = rawVal.slice(1, -1).trim();
-      result[key] = inner ? parseInlineYamlArray(inner) : [];
-    } else if (/^-?\d+(\.\d+)?$/.test(rawVal)) {
-      result[key] = Number(rawVal);
-    } else {
-      result[key] = unquote(rawVal);
+    const node = doc.get(key, true);
+    if (!isNode(node) || !node.range) {
+      additions.push(field);
+      continue;
     }
+    const [start, end] = node.range;
+    const current = original.slice(start, end);
+    if (current === value || JSON.stringify(node.toJSON()) === JSON.stringify(JSON.parse(value))) continue;
+    const prefix = original[start - 1] === ':' ? ' ' : '';
+    edits.push({ start, end, text: prefix + value + (current.match(/\r?\n$/)?.[0] ?? '') });
   }
+  if (isMap(doc.contents) && doc.contents.flow) return doc.toString({ lineWidth: 0 }).trimEnd();
+  for (const { start, end, text } of edits.sort((a, b) => b.start - a.start)) {
+    original = original.slice(0, start) + text + original.slice(end);
+  }
+  const result = [original, ...additions].join(original.includes('\r\n') ? '\r\n' : '\n');
+  if (parseDocument(result).errors.length) throw new Error('无法安全更新 YAML，原文件已保留');
   return result;
 }
 
@@ -150,6 +86,7 @@ export function serializeFrontmatter(meta: {
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
+  original?: string;
   extra?: Record<string, unknown>;
 }): string {
   const escapedTitle = escapeYamlString(meta.title);
@@ -165,6 +102,13 @@ export function serializeFrontmatter(meta: {
     `created_at: "${escapeYamlString(meta.createdAt)}"`,
     `updated_at: "${escapeYamlString(meta.updatedAt)}"`,
   ];
+
+  const existing = meta.original?.match(FRONTMATTER);
+  if (existing) {
+    const eol = existing[0].includes('\r\n') ? '\r\n' : '\n';
+    return (existing[0].startsWith('\uFEFF') ? '\uFEFF' : '') +
+      ['---', patchFrontmatter(existing[1], lines.slice(1)), '---', ''].join(eol);
+  }
 
   if (meta.extra && typeof meta.extra === 'object') {
     for (const [key, value] of Object.entries(meta.extra)) {
@@ -225,9 +169,9 @@ export function parseMarkdownFile(raw: string, fallbackTitle: string): ParsedMar
   let frontmatter: Record<string, unknown> = {};
   let body = raw;
 
-  const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const fmMatch = raw.match(FRONTMATTER);
   if (fmMatch) {
-    frontmatter = parseSimpleYaml(fmMatch[1]);
+    frontmatter = parseFrontmatter(fmMatch[1]);
     body = raw.slice(fmMatch[0].length);
   }
 

@@ -268,6 +268,9 @@ export const NotesView: React.FC = () => {
   const openSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
   const creatingRef = useRef(false);
+  const savingRef = useRef<Promise<boolean> | null>(null);
+  const hasConflictRef = useRef(false);
+  const resumeRef = useRef<((allowed: boolean) => void) | null>(null);
 
   useEffect(() => {
     activeNotePathRef.current = activeNote?.path ?? null;
@@ -306,13 +309,15 @@ export const NotesView: React.FC = () => {
 
         if (saved.conflict && saved.diskNote) {
           if (activeNotePathRef.current === payload.path && !deletedPathsRef.current.has(payload.path)) {
+            const latest = pendingSaveRef.current ?? payload;
+            hasConflictRef.current = true;
             setSaveState('conflict');
             setConflictState({
-              path: payload.path,
-              localTitle: payload.title.trim() || '未命名笔记',
-              localTagsStr: payload.tagsStr,
-              localContent: payload.content,
-              localPinned: Boolean(payload.pinned),
+              path: latest.path,
+              localTitle: latest.title.trim() || '未命名笔记',
+              localTagsStr: latest.tagsStr,
+              localContent: latest.content,
+              localPinned: Boolean(latest.pinned),
               diskNote: saved.diskNote,
             });
           }
@@ -340,6 +345,7 @@ export const NotesView: React.FC = () => {
         return 'ok';
       } catch (err) {
         if (activeNotePathRef.current === payload.path && !deletedPathsRef.current.has(payload.path)) {
+          pendingSaveRef.current ??= payload;
           setSaveState('unsaved');
         }
         pushToast(`保存失败: ${String(err)}`, 'error');
@@ -349,38 +355,62 @@ export const NotesView: React.FC = () => {
     [loadList, pushToast]
   );
 
-  const flushPendingSave = useCallback(async () => {
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const pending = pendingSaveRef.current;
-    if (!pending) return 'ok' as const;
-    pendingSaveRef.current = null;
-    return executeSave(pending);
+  // Serialize auto-save and navigation. New edits during IPC use the returned base hash.
+  const flushPendingSave = useCallback((): Promise<boolean> => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    if (savingRef.current) return savingRef.current;
+    if (hasConflictRef.current) return Promise.resolve(false);
+    if (!pendingSaveRef.current) return Promise.resolve(true);
+    const drain = async () => {
+      while (pendingSaveRef.current) {
+        const pending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        if (await executeSave(pending) !== 'ok') return false;
+      }
+      return true;
+    };
+    savingRef.current = drain().finally(() => { savingRef.current = null; });
+    return savingRef.current;
   }, [executeSave]);
 
-  const flushPendingSaveRef = useRef(flushPendingSave);
-  flushPendingSaveRef.current = flushPendingSave;
+  const beforeLeave = useCallback(async () => {
+    const seq = ++openSeqRef.current;
+    resumeRef.current?.(false);
+    resumeRef.current = null;
+    const saved = await flushPendingSave();
+    if (seq !== openSeqRef.current) return false;
+    if (hasConflictRef.current) {
+      return new Promise<boolean>((resolve) => { resumeRef.current = resolve; });
+    }
+    return saved;
+  }, [flushPendingSave]);
 
   useEffect(() => {
-    const onBeforeUnload = () => {
-      void flushPendingSaveRef.current();
+    useAppStore.setState({ beforeLeaveNotes: beforeLeave });
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!pendingSaveRef.current && !savingRef.current && !hasConflictRef.current) return;
+      event.preventDefault();
+      event.returnValue = false;
+      void flushPendingSave();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
+      useAppStore.setState({ beforeLeaveNotes: undefined });
+      resumeRef.current?.(false);
       window.removeEventListener('beforeunload', onBeforeUnload);
-      void flushPendingSaveRef.current();
+      void flushPendingSave();
     };
-  }, []);
+  }, [beforeLeave, flushPendingSave]);
 
   const openNote = useCallback(
     async (relPath: string) => {
-      await flushPendingSave();
-      const mySeq = ++openSeqRef.current;
+      if (!(await beforeLeave())) return;
+      const mySeq = openSeqRef.current;
+      const editSeq = saveSeqRef.current;
       try {
         const detail = await window.workbenchAPI.notes.get(relPath);
-        if (openSeqRef.current !== mySeq) return;
+        if (openSeqRef.current !== mySeq || editSeq !== saveSeqRef.current) return;
         deletedPathsRef.current.delete(detail.path);
         activeNotePathRef.current = detail.path;
         activeNotePinnedRef.current = detail.pinned;
@@ -402,7 +432,7 @@ export const NotesView: React.FC = () => {
         }
       }
     },
-    [flushPendingSave, pushToast]
+    [beforeLeave, pushToast]
   );
 
   // Consume Ctrl+K / cross-module navigation even while already in Notes
@@ -422,7 +452,7 @@ export const NotesView: React.FC = () => {
       if (useAppStore.getState().pendingNavigation?.module === 'notes') {
         return;
       }
-      if (!activeNotePathRef.current && list.length > 0) {
+      if (!activeNotePathRef.current && !openSeqRef.current && list.length > 0) {
         void openNote(list[0].path);
       }
     });
@@ -467,15 +497,19 @@ export const NotesView: React.FC = () => {
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
         if (pendingSaveRef.current?.seq !== seq) return;
-        pendingSaveRef.current = null;
-        if (deletedPathsRef.current.has(relPath) || activeNotePathRef.current !== relPath) {
-          return;
-        }
-        void executeSave(payload);
+        void flushPendingSave();
       }, 450);
     },
-    [executeSave]
+    [flushPendingSave]
   );
+
+  const conflictResolved = () => {
+    hasConflictRef.current = false;
+    setConflictState(null);
+    setEditorReloadSeq((s) => s + 1);
+    resumeRef.current?.(true);
+    resumeRef.current = null;
+  };
 
   const handleResolveConflict = async (mode: 'keep-local' | 'use-disk' | 'save-copy') => {
     if (!conflictState || resolvingConflict) return;
@@ -498,8 +532,7 @@ export const NotesView: React.FC = () => {
         setDraftTags(disk.tags.join(', '));
         setDraftContent(disk.content);
         setSaveState('saved');
-        setConflictState(null);
-        setEditorReloadSeq((s) => s + 1);
+        conflictResolved();
         void loadList();
         pushToast('已切换为磁盘最新版本', 'info');
         return;
@@ -522,8 +555,7 @@ export const NotesView: React.FC = () => {
         setDraftTags(disk.tags.join(', '));
         setDraftContent(disk.content);
         setSaveState('saved');
-        setConflictState(null);
-        setEditorReloadSeq((s) => s + 1);
+        conflictResolved();
         await loadList();
         bumpNotes();
         pushToast(`已另存冲突副本「${copy.title}」`, 'success');
@@ -542,7 +574,7 @@ export const NotesView: React.FC = () => {
       activeNotePinnedRef.current = saved.pinned;
       setActiveNote(saved);
       setSaveState('saved');
-      setConflictState(null);
+      conflictResolved();
       void loadList();
       pushToast('已使用当前编辑版本覆盖保存', 'success');
     } catch (err) {
@@ -583,12 +615,10 @@ export const NotesView: React.FC = () => {
 
   const handleNavigateLink = async (link: ParsedWikiLink) => {
     if (link.kind === 'mindmap') {
-      await flushPendingSave();
       navigateTo({ module: 'mindmap', diagramId: link.id });
       return;
     }
     if (link.kind === 'flowchart') {
-      await flushPendingSave();
       navigateTo({ module: 'flowchart', diagramId: link.id });
       return;
     }
@@ -610,7 +640,7 @@ export const NotesView: React.FC = () => {
       await openNote(matched.path);
     } else {
       try {
-        await flushPendingSave();
+        if (!(await beforeLeave())) return;
         const created = await window.workbenchAPI.notes.create({
           title: cleanTarget,
           content: `# ${cleanTarget}\n\n`,
@@ -630,7 +660,7 @@ export const NotesView: React.FC = () => {
     if (creatingRef.current) return;
     creatingRef.current = true;
     try {
-      await flushPendingSave();
+      if (!(await beforeLeave())) return;
       const title = newNoteTitle.trim() || selectedTemplate.name;
       const folder = newNoteFolder.trim() || selectedTemplate.defaultFolder;
       const content = selectedTemplate.content
@@ -670,7 +700,7 @@ export const NotesView: React.FC = () => {
 
   const handleConfirmDeleteNote = async () => {
     const targetNote = deleteConfirmNote;
-    if (!targetNote) return;
+    if (!targetNote || !(await beforeLeave())) return;
     setDeleteConfirmNote(null);
 
     const targetPath = targetNote.path;
@@ -930,7 +960,7 @@ export const NotesView: React.FC = () => {
           </div>
 
           <MarkdownEditor
-            noteKey={`${activeNote.path}::${editorReloadSeq}`}
+            key={`${activeNote.path}::${editorReloadSeq}`}
             markdown={draftContent}
             notes={notes}
             diagrams={diagrams}
@@ -1106,7 +1136,20 @@ export const NotesView: React.FC = () => {
         title="检测到笔记外部变更"
         maxWidthClass="max-w-4xl"
         onClose={() => {
-          if (!resolvingConflict) setConflictState(null);
+          if (resolvingConflict || !conflictState) return;
+          resumeRef.current?.(false);
+          resumeRef.current = null;
+          hasConflictRef.current = false;
+          pendingSaveRef.current = {
+            path: conflictState.path,
+            title: draftTitle,
+            content: draftContent,
+            tagsStr: draftTags,
+            pinned: conflictState.localPinned,
+            seq: saveSeqRef.current,
+          };
+          setConflictState(null);
+          setSaveState('unsaved');
         }}
       >
         {conflictState && conflictDiff && (

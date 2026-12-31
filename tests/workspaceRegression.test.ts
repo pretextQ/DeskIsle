@@ -13,6 +13,7 @@ import {
 import { registerSystemIpc } from '../electron/ipc/system.ipc';
 import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../electron/config';
 import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
+import { registerNotesIpc, readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 
 let root = '',
   ws = '',
@@ -125,6 +126,24 @@ it('[06] today is earlier after changing local time, records should still be the
     vi.useRealTimers();
   }
 });
+it('[07] saving notes preserves custom metadata', () => {
+  const base = path.join(ws, 'notes');
+  registerNotesIpc(() => ws);
+  const extra = 'author: Student # comment\naliases: [one, two]\ncustom:\n  title: Nested\n  lines: |\n    first\n    second';
+  fs.writeFileSync(
+    path.join(base, 'a.md'),
+    '---\ntitle: Doc A\n' + extra + '\n---\nHi',
+  );
+  const a = readNoteDetailFromDisk(base, 'a.md');
+  expect(a.title).toBe('Doc A');
+  expect(a.frontmatter.author).toBe('Student');
+  saveNoteWithConflictCheck(base, { path: 'a.md', content: 'edited', baseHash: a.contentHash });
+  expect(readNoteDetailFromDisk(base, 'a.md').frontmatter.author).toBe('Student');
+  expect(fs.readFileSync(path.join(base, 'a.md'), 'utf8')).toContain(extra);
+  handlers['notes:rename'](null, 'a.md', 'renamed');
+  expect(fs.readFileSync(path.join(base, 'renamed.md'), 'utf8')).toContain(extra);
+});
+
 it('[08] keeps the original DeskSill workspace separate until manually selected', () => {
   const previous = path.join(root, 'DeskSill');
   fs.mkdirSync(previous);

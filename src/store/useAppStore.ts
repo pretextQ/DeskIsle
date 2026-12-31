@@ -34,6 +34,7 @@ interface ToastMessage {
 interface AppState {
   initialized: boolean;
   activeModule: ModuleId;
+  beforeLeaveNotes?: () => Promise<boolean>;
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
   config: AppConfig | null;
@@ -216,10 +217,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       register(
         window.workbenchAPI.system.onImmersiveChanged?.((immersive) => {
           if (immersive) {
+            get().setActiveModule('pomodoro');
             set({
               isImmersive: true,
               focusScreenOpen: true,
-              activeModule: 'pomodoro',
               scenePickerOpen: false,
             });
           } else {
@@ -279,7 +280,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setActiveModule: (module) => {
+  setActiveModule: async (module) => {
+    const guard = get().beforeLeaveNotes;
+    if (module !== 'notes' && guard && !(await guard())) return;
     if (get().isImmersive && module !== 'pomodoro') {
       get().closeFocusScreen().catch(() => {});
     }
@@ -334,7 +337,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  navigateTo: (nav) => {
+  navigateTo: async (nav) => {
+    const guard = get().beforeLeaveNotes;
+    if (nav.module !== 'notes' && guard && !(await guard())) return;
     if (get().isImmersive && nav.module !== 'pomodoro') {
       get().closeFocusScreen().catch(() => {});
     }
@@ -357,6 +362,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openFocusScreen: async () => {
+    const guard = get().beforeLeaveNotes;
+    if (guard && !(await guard())) return;
     set({ activeModule: 'pomodoro', scenePickerOpen: false });
     const opened = await window.workbenchAPI.system.openFocusScreen();
     set({ focusScreenOpen: opened, isImmersive: opened });

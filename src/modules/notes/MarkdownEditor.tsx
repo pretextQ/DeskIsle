@@ -162,7 +162,6 @@ const WikiAwareLink = Link.extend({
 });
 
 interface MarkdownEditorProps {
-  noteKey: string;
   markdown: string;
   notes: NoteMeta[];
   diagrams: DiagramMeta[];
@@ -181,7 +180,6 @@ interface SuggestionItem {
 }
 
 export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
-  noteKey,
   markdown,
   notes,
   diagrams,
@@ -197,10 +195,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const [suggestPos, setSuggestPos] = useState<{ top: number; left: number }>({ top: 120, left: 60 });
   const [suggestIdx, setSuggestIdx] = useState(0);
 
-  const lastLoadedKeyRef = useRef<string>('');
   const editorWrapRef = useRef<HTMLDivElement>(null);
   const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const ignoreUpdateRef = useRef(false);
   const editorRef = useRef<Editor | null>(null);
   const suggestModeRef = useRef<'none' | 'slash' | 'wikilink'>('none');
 
@@ -241,7 +237,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     []
   );
 
+  // Each keyed mount starts with its own undo history and an already populated document.
+  const [initialContent] = useState(() => markdownToHtml(markdown));
   const editor = useEditor({
+    content: initialContent,
     extensions,
     editorProps: {
       handleClick: (_view, _pos, event) => {
@@ -263,7 +262,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             const file = item.getAsFile();
             if (!file) continue;
             event.preventDefault();
-            const capturedKey = lastLoadedKeyRef.current;
+            const targetEditor = editorRef.current;
             const reader = new FileReader();
             reader.onerror = () => {
               useAppStore.getState().pushToast('读取剪贴板图片失败', 'error');
@@ -272,8 +271,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
               try {
                 const base64 = String(reader.result || '');
                 const saved = await onUploadAssetRef.current(file.name || 'paste.png', base64);
-                if (lastLoadedKeyRef.current !== capturedKey) return;
-                editorRef.current?.chain().focus().setImage({ src: saved.assetUrl, alt: file.name || '图片' }).run();
+                if (!targetEditor || targetEditor.isDestroyed || targetEditor !== editorRef.current) return;
+                targetEditor.chain().focus().setImage({ src: saved.assetUrl, alt: file.name || '图片' }).run();
               } catch (err) {
                 useAppStore
                   .getState()
@@ -288,7 +287,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       },
     },
     onUpdate: ({ editor: ed }) => {
-      if (ignoreUpdateRef.current) return;
       const md = htmlToMarkdown(ed.getHTML());
       setSourceText(md);
       onChangeMarkdownRef.current(md);
@@ -338,20 +336,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   });
 
   editorRef.current = editor;
-
-  // Load new note when noteKey changes
-  useEffect(() => {
-    if (!editor) return;
-    if (lastLoadedKeyRef.current === noteKey) return;
-    lastLoadedKeyRef.current = noteKey;
-    ignoreUpdateRef.current = true;
-    setSourceText(markdown);
-    editor.commands.setContent(markdownToHtml(markdown), false);
-    setSuggestMode('none');
-    setTimeout(() => {
-      ignoreUpdateRef.current = false;
-    }, 20);
-  }, [editor, noteKey, markdown]);
 
   // Scroll to heading on outline click (supports duplicate headings & source mode)
   useEffect(() => {
@@ -593,12 +577,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       setSourceMode(true);
     } else {
       if (editor) {
-        ignoreUpdateRef.current = true;
         editor.commands.setContent(markdownToHtml(sourceText), false);
         onChangeMarkdown(sourceText);
-        setTimeout(() => {
-          ignoreUpdateRef.current = false;
-        }, 20);
       }
       setSourceMode(false);
     }

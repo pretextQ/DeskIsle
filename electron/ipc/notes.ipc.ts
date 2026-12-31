@@ -179,6 +179,7 @@ export function saveNoteWithConflictCheck(
     const baseTitle = (payload.title || stem).trim() || '未命名笔记';
     const rawCopy =
       serializeFrontmatter({
+        original: fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : undefined,
         title: `${baseTitle} 冲突副本`,
         tags: payload.tags ?? [],
         pinned: false,
@@ -195,6 +196,7 @@ export function saveNoteWithConflictCheck(
     };
   }
 
+  let diskRaw: string | undefined;
   let existingParsed = {
     title: path.basename(fullPath, '.md'),
     tags: [] as string[],
@@ -203,7 +205,7 @@ export function saveNoteWithConflictCheck(
   };
 
   if (fs.existsSync(fullPath)) {
-    const diskRaw = fs.readFileSync(fullPath, 'utf-8');
+    diskRaw = fs.readFileSync(fullPath, 'utf-8');
     const diskHash = computeNoteHash(diskRaw);
     if (payload.baseHash && !payload.forceOverwrite && diskHash !== payload.baseHash) {
       const diskNote = upsertNoteIndexRecord(relPath, fullPath, diskRaw);
@@ -227,6 +229,7 @@ export function saveNoteWithConflictCheck(
       title: (payload.title ?? existingParsed.title).trim() || '未命名笔记',
       tags: payload.tags ?? existingParsed.tags,
       pinned: payload.pinned ?? existingParsed.pinned,
+      original: diskRaw,
       createdAt: existingParsed.createdAt,
       updatedAt: now,
     }) + (payload.content ?? '');
@@ -366,6 +369,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     const now = new Date().toISOString();
     const updatedRaw =
       serializeFrontmatter({
+        original: raw,
         title: newTitle,
         tags: parsed.tags,
         pinned: parsed.pinned,
