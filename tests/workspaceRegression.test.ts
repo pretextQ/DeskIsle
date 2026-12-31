@@ -109,6 +109,31 @@ it('[04] failed switch should keep DB and config consistent', async () => {
   expect.soft(loadConfig().workspacePath).toBe(ws);
   expect(getDb().getFilePath()).toBe(path.join(current, '.workbench', 'workbench.sqlite'));
 });
+it('[08] keeps the original DeskSill workspace separate until manually selected', () => {
+  const previous = path.join(root, 'DeskSill');
+  fs.mkdirSync(previous);
+  fs.writeFileSync(path.join(previous, 'config.json'), JSON.stringify({ workspacePath: ws }));
+  expect(loadConfig().workspacePath).not.toBe(ws);
+  expect(JSON.parse(fs.readFileSync(path.join(previous, 'config.json'), 'utf8')).workspacePath).toBe(ws);
+});
+
+it('[09] portable app uses data from its new directory after move', () => {
+  const first = path.join(root, 'drive1');
+  const next = path.join(root, 'drive2');
+  vi.stubEnv('PORTABLE_EXECUTABLE_DIR', first);
+  expect(loadConfig().workspacePath).toBe(path.join(first, 'WorkbenchData'));
+  fs.renameSync(first, next);
+  vi.stubEnv('PORTABLE_EXECUTABLE_DIR', next);
+  clearConfigCache();
+  expect(loadConfig().workspacePath).toBe(path.join(next, 'WorkbenchData'));
+  saveConfig({ ...loadConfig(), workspacePath: ws });
+  fs.renameSync(next, first);
+  vi.stubEnv('PORTABLE_EXECUTABLE_DIR', first);
+  clearConfigCache();
+  expect(loadConfig().workspacePath).toBe(ws);
+  vi.stubEnv('PORTABLE_EXECUTABLE_DIR', '');
+  expect(loadConfig().workspacePath).toBe(path.join(root, 'documents', 'DeskIsle'));
+});
 it('[10a] backup does not silently include unrelated files', async () => {
   fs.writeFileSync(path.join(ws, 'unrelated.txt'), 'Other file');
   const dest = path.join(ws, 'archive.zip');

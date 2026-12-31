@@ -284,6 +284,11 @@ export function getDefaultConfig(): AppConfig {
 }
 
 function getConfigFilePath(): string {
+  const portable = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portable) {
+    fs.mkdirSync(portable, { recursive: true });
+    return path.join(portable, 'DeskIsle.config.json');
+  }
   const userDataDir = app.getPath('userData');
   fs.mkdirSync(userDataDir, { recursive: true });
   return path.join(userDataDir, 'config.json');
@@ -504,7 +509,7 @@ export function loadConfig(): AppConfig {
       if (configCache?.filePath === cfgPath) {
         configCache = null;
       }
-      const migratedLegacy = tryMigrateLegacyConfigFile(cfgPath);
+      const migratedLegacy = !isPortableMode() && tryMigrateLegacyConfigFile(cfgPath);
       if (!migratedLegacy) {
         saveConfig(defaults);
         return cloneConfig(defaults);
@@ -588,6 +593,7 @@ export function loadConfig(): AppConfig {
     dashboard: sanitizeDashboardSettings(raw.dashboard),
     updates: sanitizeUpdateSettings(raw.updates),
   };
+  if (isPortableMode() && merged.workspacePath === 'WorkbenchData') merged.workspacePath = defaults.workspacePath;
   if (!merged.workspacePath || typeof merged.workspacePath !== 'string') {
     merged.workspacePath = defaults.workspacePath;
   }
@@ -606,7 +612,8 @@ export function loadConfig(): AppConfig {
 
 export function saveConfig(config: AppConfig): void {
   const cfgPath = getConfigFilePath();
-  const payload = JSON.stringify(config, null, 2);
+  const followPortable = isPortableMode() && path.relative(getDefaultWorkspacePath(), config.workspacePath) === '';
+  const payload = JSON.stringify(followPortable ? { ...config, workspacePath: 'WorkbenchData' } : config, null, 2);
   writeFileAtomicSync(cfgPath, payload);
   try {
     const stat = fs.statSync(cfgPath);
