@@ -5,6 +5,28 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import JSZip from 'jszip';
 import { winZipUpdateScript } from '../electron/services/winZipUpdateScript';
+import { version } from '../package.json';
+
+it('[S4] rejects mismatched tags and missing Windows packages', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'deskisle-release-'));
+  try {
+    const verify = (tag: string) => spawnSync(process.execPath, ['scripts/verify-release.mjs', temp], {
+      env: { ...process.env, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: tag }, windowsHide: true,
+    });
+    const names = ['portable.exe', 'Setup.exe', 'win-x64.zip'].map(s => path.join(temp, 'DeskIsle-' + version + '-' + s));
+    names.forEach(file => fs.writeFileSync(file, 'example'));
+    expect(verify('v' + version).status).toBe(0);
+    expect(verify('v0.0.0').status).toBe(1);
+    for (const file of names) {
+      fs.unlinkSync(file);
+      expect(verify('v' + version).status).toBe(1);
+      fs.writeFileSync(file, 'example');
+    }
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 it.runIf(process.platform === 'win32')('[S1] restores the old ZIP installation if process creation fails', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'deskisle-rollback-'));
   try {
