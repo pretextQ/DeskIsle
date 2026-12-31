@@ -22,6 +22,7 @@ import { loadConfig, clearConfigCache, saveConfig, getDefaultConfig } from '../e
 import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
 import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
 import { registerNotesIpc, readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
+import { markdownToMindMap, mindMapToMarkdown } from '../src/modules/mindmap/markdownBridge';
 
 let root = '',
   ws = '',
@@ -282,4 +283,10 @@ it('[14] focus totals agree', () => {
   check(1);
   handlers['pomodoro:deleteSession'](null, second.id);
   check(0);
+});
+
+it('[15] markdown preserves depth', () => {
+  const md = '# One\n\n## Two\n- Three\n  - Four\n  - Five\n- Six\n\n## Seven\n- Eight\n  - Nine\n';
+  expect(mindMapToMarkdown(markdownToMindMap(md))).toBe(md);
+  expect(mindMapToMarkdown(markdownToMindMap(mindMapToMarkdown(markdownToMindMap(md))))).toBe(md);
 });

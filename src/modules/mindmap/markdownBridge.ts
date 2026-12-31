@@ -14,7 +14,8 @@ export function mindMapToMarkdown(root: MindMapNode, depth = 0): string {
   for (const ch of root.children || []) {
     lines.push(mindMapToMarkdown(ch, depth + 1));
   }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + (depth === 0 ? '\n' : '');
+  const text = lines.join('\n');
+  return depth === 0 ? text.trimEnd() + '\n' : text;
 }
 
 let seq = 1;
