@@ -931,7 +931,7 @@ export const PomodoroView: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-xs font-semibold text-sky-300 tabular-nums">
-                        {Math.max(1, Math.round(s.duration_seconds / 60))} 分钟
+                        {s.duration_seconds < 60 ? `${s.duration_seconds} 秒` : `${Math.round(s.duration_seconds / 60)} 分钟`}
                       </span>
                       <button
                         type="button"

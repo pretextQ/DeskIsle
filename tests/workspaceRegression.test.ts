@@ -258,3 +258,28 @@ it('[14] corrects legacy rounded totals only when original sessions exist', asyn
   ]);
   expect(reopened.get('SELECT focus_minutes FROM checkins')).toEqual({ focus_minutes: 1 });
 });
+
+it('[14] focus totals agree', () => {
+  registerCheckinIpc();
+  registerPomodoroIpc();
+  handlers['checkin:checkIn'](null, { mood: 'good', note: '' });
+  const now = new Date().toISOString();
+  registerTodoIpc();
+  const todo = handlers['todo:create'](null, { title: 'read' });
+  const record = () => handlers['pomodoro:recordSession'](null, {
+    todo_id: todo.id, mode: 'stopwatch', duration_seconds: 31,
+    started_at: now, ended_at: now, completed: true,
+  });
+  const check = (minutes: number) => {
+    expect(handlers['pomodoro:getStats']().todayMinutes).toBe(minutes);
+    expect(handlers['checkin:getSummary']().todayRecord.focus_minutes).toBe(minutes);
+    expect(handlers['todo:list'](null)[0].actual_minutes).toBe(minutes);
+  };
+  const first = record();
+  const second = record();
+  check(1);
+  handlers['pomodoro:deleteSession'](null, first.id);
+  check(1);
+  handlers['pomodoro:deleteSession'](null, second.id);
+  check(0);
+});

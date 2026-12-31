@@ -84,7 +84,7 @@ export function computeCheckinSummary(db: LocalDatabase, today = formatDate(new 
   for (let i = 364; i >= 0; i--) {
     const dt = addDays(today, -i);
     const rec = byDate.get(dt);
-    const focusMinutes = Math.max(rec?.focus_minutes || 0, focusByDate.get(dt) || 0);
+    const focusMinutes = focusByDate.get(dt) ?? rec?.focus_minutes ?? 0;
     const completedTodos = Math.max(rec?.completed_todos || 0, doneByDate.get(dt) || 0);
     const score = (rec ? 1 : 0) + (focusMinutes >= 25 ? 1 : 0) + (focusMinutes >= 90 ? 1 : 0) + (completedTodos >= 1 ? 1 : 0);
     const level = Math.min(4, Math.max(0, score)) as 0 | 1 | 2 | 3 | 4;
@@ -102,7 +102,7 @@ export function computeCheckinSummary(db: LocalDatabase, today = formatDate(new 
   const todayRecord = byDate.get(today)
     ? {
         ...byDate.get(today)!,
-        focus_minutes: Math.max(byDate.get(today)!.focus_minutes, focusByDate.get(today) || 0),
+        focus_minutes: focusByDate.get(today) ?? byDate.get(today)!.focus_minutes,
         completed_todos: Math.max(byDate.get(today)!.completed_todos, doneByDate.get(today) || 0),
       }
     : null;

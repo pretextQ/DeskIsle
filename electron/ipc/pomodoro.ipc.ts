@@ -1,11 +1,25 @@
 import { ipcMain } from 'electron';
-import { getDb } from '../db/database';
+import { getDb, type LocalDatabase } from '../db/database';
 
 function formatDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+function refreshMinutes(db: LocalDatabase, date: string, todoId: number | null) {
+  if (todoId) {
+    db.run(`UPDATE todos SET (actual_pomodoros, actual_minutes) = (
+        SELECT COUNT(CASE WHEN mode = 'focus' AND completed = 1 THEN 1 END),
+               CAST(ROUND(COALESCE(SUM(duration_seconds), 0) / 60.0) AS INTEGER)
+        FROM pomodoro_sessions WHERE todo_id = ? AND mode IN ('focus', 'stopwatch')
+      ), updated_at = ? WHERE id = ?`, [todoId, new Date().toISOString(), todoId]);
+  }
+  db.run(`UPDATE checkins SET focus_minutes = (
+      SELECT CAST(ROUND(COALESCE(SUM(duration_seconds), 0) / 60.0) AS INTEGER)
+      FROM pomodoro_sessions WHERE date = ? AND mode IN ('focus', 'stopwatch')
+    ) WHERE date = ?`, [date, date]);
 }
 
 export function registerPomodoroIpc(): void {
@@ -31,7 +45,7 @@ export function registerPomodoroIpc(): void {
       const safeDuration = Number.isFinite(Number(payload.duration_seconds))
         ? Math.max(0, Math.round(Number(payload.duration_seconds)))
         : 0;
-      const mins = Math.max(0, Math.round(safeDuration / 60));
+      if (!safeDuration) throw new Error('计时尚未开始');
 
       // Verify bound todo still exists before linking
       let validTodoId: number | null = null;
@@ -40,44 +54,27 @@ export function registerPomodoroIpc(): void {
         if (exists) validTodoId = exists.id;
       }
 
-      const res = db.run(
-        `INSERT INTO pomodoro_sessions
-         (todo_id, topic, mode, duration_seconds, started_at, ended_at, date, completed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          validTodoId,
-          payload.topic || '自由专注',
-          payload.mode || 'focus',
-          safeDuration,
-          payload.started_at,
-          safeEndedAt,
-          date,
-          payload.completed ? 1 : 0,
-        ],
-        true
-      );
-
-      // Link focus/stopwatch duration back to bound todo & today's checkin
-      if (payload.mode === 'focus' || payload.mode === 'stopwatch') {
-        if (validTodoId) {
-          db.run(
-            `UPDATE todos
-             SET actual_pomodoros = actual_pomodoros + ?,
-                 actual_minutes = actual_minutes + ?,
-                 updated_at = ?
-             WHERE id = ?`,
-            [payload.mode === 'focus' && payload.completed ? 1 : 0, mins, new Date().toISOString(), validTodoId],
-            true
-          );
-        }
-        if (mins > 0) {
-          db.run(
-            `UPDATE checkins SET focus_minutes = focus_minutes + ? WHERE date = ?`,
-            [mins, date],
-            true
-          );
-        }
-      }
+      const res = db.transaction(() => {
+        const mode = payload.mode || 'focus';
+        const result = db.run(
+          `INSERT INTO pomodoro_sessions
+           (todo_id, topic, mode, duration_seconds, started_at, ended_at, date, completed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            validTodoId,
+            payload.topic || '自由专注',
+            mode,
+            safeDuration,
+            payload.started_at,
+            safeEndedAt,
+            date,
+            payload.completed ? 1 : 0,
+          ],
+          true
+        );
+        if (mode === 'focus' || mode === 'stopwatch') refreshMinutes(db, date, validTodoId);
+        return result;
+      });
 
       return db.get(
         `SELECT p.*, t.title AS todo_title
@@ -120,35 +117,7 @@ export function registerPomodoroIpc(): void {
       db.run('DELETE FROM pomodoro_sessions WHERE id = ?', [id]);
 
       if (session.mode === 'focus' || session.mode === 'stopwatch') {
-        if (session.todo_id) {
-          const agg = db.get<{ cnt: number; secs: number }>(
-            `SELECT
-               COALESCE(SUM(CASE WHEN mode = 'focus' AND completed = 1 THEN 1 ELSE 0 END), 0) AS cnt,
-               COALESCE(SUM(duration_seconds), 0) AS secs
-             FROM pomodoro_sessions
-             WHERE todo_id = ? AND mode IN ('focus', 'stopwatch')`,
-            [session.todo_id]
-          );
-          db.run(
-            `UPDATE todos SET actual_pomodoros = ?, actual_minutes = ?, updated_at = ? WHERE id = ?`,
-            [
-              Number(agg?.cnt || 0),
-              Math.max(0, Math.round(Number(agg?.secs || 0) / 60)),
-              new Date().toISOString(),
-              session.todo_id,
-            ]
-          );
-        }
-        const dayAgg = db.get<{ secs: number }>(
-          `SELECT COALESCE(SUM(duration_seconds), 0) AS secs
-           FROM pomodoro_sessions
-           WHERE date = ? AND mode IN ('focus', 'stopwatch')`,
-          [session.date]
-        );
-        db.run('UPDATE checkins SET focus_minutes = ? WHERE date = ?', [
-          Math.max(0, Math.round(Number(dayAgg?.secs || 0) / 60)),
-          session.date,
-        ]);
+        refreshMinutes(db, session.date, session.todo_id);
       }
     });
   });
