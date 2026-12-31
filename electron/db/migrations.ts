@@ -173,4 +173,25 @@ export const MIGRATIONS: Migration[] = [
       UPDATE todo_goals SET status = 'not_started' WHERE status = 'active' AND current_value = 0;
     `,
   },
+  {
+    version: 6,
+    name: 'todo_goal_credited_progress_and_focus_totals',
+    sql: `
+      ALTER TABLE todos ADD COLUMN goal_credited INTEGER NOT NULL DEFAULT 0;
+      -- 旧版没有逐条记录入账值，保留已完成关联待办的原有撤回规则。
+      UPDATE todos SET goal_credited = goal_increment WHERE status = 'done' AND goal_id IS NOT NULL;
+
+      -- 只校正仍有原始会话的汇总。没有会话的历史导入值保持不变。
+      UPDATE todos SET actual_minutes = totals.minutes
+      FROM (
+        SELECT todo_id, CAST(ROUND(SUM(duration_seconds) / 60.0) AS INTEGER) AS minutes
+        FROM pomodoro_sessions WHERE mode IN ('focus', 'stopwatch') GROUP BY todo_id
+      ) AS totals WHERE todos.id = totals.todo_id;
+      UPDATE checkins SET focus_minutes = totals.minutes
+      FROM (
+        SELECT date, CAST(ROUND(SUM(duration_seconds) / 60.0) AS INTEGER) AS minutes
+        FROM pomodoro_sessions WHERE mode IN ('focus', 'stopwatch') GROUP BY date
+      ) AS totals WHERE checkins.date = totals.date;
+    `,
+  },
 ];

@@ -212,7 +212,7 @@ describe('Long-term goals & bidirectional todo sync', () => {
     db.close();
   });
 
-  it('upgrades a legacy v1.3.0 (schema v2) SQLite file to v4 without losing todos, subtasks, checkins, pomodoro, or plugin_kv', async () => {
+  it('upgrades a legacy v1.3.0 (schema v2) SQLite file to v6 without losing todos, subtasks, checkins, pomodoro, or plugin_kv', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskisle-v130-upgrade-'));
     const dbPath = path.join(tmpDir, 'workbench.sqlite');
     let upgraded: LocalDatabase | null = null;
@@ -270,13 +270,13 @@ describe('Long-term goals & bidirectional todo sync', () => {
       fs.writeFileSync(dbPath, Buffer.from(rawDb.export()));
       rawDb.close();
 
-      // Open with current LocalDatabase (runs Migrations v3, v4 & v5)
+      // Open with current LocalDatabase (runs migrations v3 through v6).
       upgraded = await LocalDatabase.open(dbPath);
 
       const versions = upgraded
         .all<{ version: number }>('SELECT version FROM schema_migrations ORDER BY version ASC')
         .map((r) => Number(r.version));
-      expect(versions).toEqual([1, 2, 3, 4, 5]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6]);
 
       const todo1 = getTodoById(upgraded, 1);
       expect(todo1.title).toBe('背诵政治核心考点');

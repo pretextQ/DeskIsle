@@ -190,3 +190,22 @@ it('[10b] workspace backup contains empty note folders', async () => {
   await restoreWorkspaceZip(ws, dest);
   expect(fs.existsSync(path.join(ws, 'notes', 'study'))).toBe(true);
 });
+
+it('[14] corrects legacy rounded totals only when original sessions exist', async () => {
+  const db = getDb();
+  db.exec(`
+    INSERT INTO todos (id, title, actual_minutes, created_at, updated_at)
+    VALUES (1, 'short', 2, 'today', 'today'), (2, 'imported', 17, 'today', 'today');
+    INSERT INTO checkins (date, focus_minutes, created_at) VALUES ('today', 2, 'today');
+    INSERT INTO pomodoro_sessions (todo_id, duration_seconds, started_at, ended_at, date)
+    VALUES (1, 31, 'today', 'today', 'today'), (1, 31, 'today', 'today', 'today');
+    ALTER TABLE todos DROP COLUMN goal_credited;
+    DELETE FROM schema_migrations WHERE version = 6;
+  `);
+  closeDatabase();
+  const reopened = await initDatabase(ws);
+  expect(reopened.all('SELECT actual_minutes FROM todos ORDER BY id')).toEqual([
+    { actual_minutes: 1 }, { actual_minutes: 17 },
+  ]);
+  expect(reopened.get('SELECT focus_minutes FROM checkins')).toEqual({ focus_minutes: 1 });
+});
