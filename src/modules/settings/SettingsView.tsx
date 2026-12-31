@@ -21,7 +21,6 @@ import { WbSwitch } from '../../components/common/WbSwitch';
 import { ACCENT_PRESETS } from '../../core/themes';
 import { useAppStore } from '../../store/useAppStore';
 import { useDataStore } from '../../store/useDataStore';
-import { useFocusMusicStore } from '../../store/useFocusMusicStore';
 import { usePomodoroStore } from '../../store/usePomodoroStore';
 import type { ThemeMode, UpdateDownloadSource } from '../../types/workbench';
 
@@ -76,18 +75,10 @@ export const SettingsView: React.FC = () => {
   if (!config) return null;
 
   const syncWorkspaceRuntimeAfterSwitch = async () => {
-    await refreshPlugins();
-    await refreshMediaAssets();
     usePomodoroStore.getState().bindTodo(null, '');
     usePomodoroStore.getState().setTopic('自由专注');
     consumePendingNavigation();
-    const musicState = useFocusMusicStore.getState();
-    if (musicState.currentTrackId?.startsWith('local:')) {
-      const validIds = new Set(useAppStore.getState().customSounds.map((s) => s.id));
-      if (!validIds.has(musicState.currentTrackId)) {
-        musicState.handleLocalTrackRemoved(musicState.currentTrackId);
-      }
-    }
+    await Promise.all([refreshPlugins(), refreshMediaAssets()]);
     bumpAll();
   };
 

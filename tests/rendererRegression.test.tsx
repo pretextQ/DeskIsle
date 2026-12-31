@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { NotesView } from '../src/modules/notes/NotesView';
 import { useAppStore } from '../src/store/useAppStore';
 import { usePomodoroStore } from '../src/store/usePomodoroStore';
+import { useFocusMusicStore } from '../src/store/useFocusMusicStore';
 
 const timer = usePomodoroStore.getState;
 const app = useAppStore.getState;
@@ -147,4 +148,15 @@ it('[20] releases delayed and active auto-DND, preserving manual DND', async () 
   await Promise.resolve();
   expect(app().dndStatus.enabled).toBe(true);
   expect(app().dndAutoActivated).toBe(false);
+});
+
+it('[22] waits for the local sound list before resolving the saved track', async () => {
+  const current = () => useFocusMusicStore.getState().currentTrackId;
+  expect(current()).toBe('custom:mine.mp3');
+  await app().refreshMediaAssets();
+  expect(current()).toBe('custom:mine.mp3');
+  vi.stubGlobal('Audio', undefined);
+  Object.assign(window.workbenchAPI, { wallpapers: { list: async () => [], listSounds: async () => [] } });
+  await app().refreshMediaAssets();
+  expect(current()).toBe(useFocusMusicStore.getInitialState().currentTrackId);
 });

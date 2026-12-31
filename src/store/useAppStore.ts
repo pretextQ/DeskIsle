@@ -166,9 +166,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       const cfg = await window.workbenchAPI.system.getConfig();
       const effective = resolveEffectiveTheme(cfg.theme);
       applyThemeToDom(effective, cfg.accentColor || 'sky');
-      const [plugins, isMax] = await Promise.all([
+      const [plugins, isMax, sounds] = await Promise.all([
         window.workbenchAPI.plugins.list(),
         window.workbenchAPI.system.windowIsMaximized?.() ?? Promise.resolve(false),
+        window.workbenchAPI.wallpapers.listSounds().catch(() => []),
       ]);
       for (const unsub of ipcUnsubs) {
         try {
@@ -254,6 +255,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         effectiveTheme: effective,
         windowMaximized: Boolean(isMax),
         plugins,
+        customSounds: sounds,
         initialized: true,
       });
       useFocusMusicStore.getState().hydrateFromConfig(cfg.focusScreen);
@@ -263,16 +265,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         window.workbenchAPI.system.isFloatingTimerOpen().catch(() => false),
         window.workbenchAPI.system.isFocusScreenOpen().catch(() => false),
         window.workbenchAPI.wallpapers.list().catch(() => []),
-        window.workbenchAPI.wallpapers.listSounds().catch(() => []),
         window.workbenchAPI.system.getDndStatus?.().catch(() => null) ?? Promise.resolve(null),
         window.workbenchAPI.updater?.getState?.().catch(() => null) ?? Promise.resolve(null),
-      ]).then(([floatOpen, focusOpen, wps, snds, dnd, updState]) => {
+      ]).then(([floatOpen, focusOpen, wps, dnd, updState]) => {
         set((s) => ({
           floatingTimerOpen: Boolean(floatOpen),
           focusScreenOpen: Boolean(focusOpen),
           isImmersive: Boolean(focusOpen),
           customWallpapers: wps || [],
-          customSounds: snds || [],
           dndStatus: dnd || s.dndStatus,
           updateState: updState ?? s.updateState,
         }));
@@ -322,22 +322,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     const effective = resolveEffectiveTheme(next.theme);
     applyThemeToDom(effective, next.accentColor || 'sky');
     set({ config: next, effectiveTheme: effective });
-    if (patch.workspacePath) {
-      const [plugins, wps, snds] = await Promise.all([
-        window.workbenchAPI.plugins.list(),
-        window.workbenchAPI.wallpapers.list().catch(() => []),
-        window.workbenchAPI.wallpapers.listSounds().catch(() => []),
-      ]);
-      const nextSounds = snds || [];
-      set({ plugins, customWallpapers: wps || [], customSounds: nextSounds });
-      const musicState = useFocusMusicStore.getState();
-      if (
-        musicState.currentTrackId.startsWith('custom:') &&
-        !nextSounds.some((s) => s.id === musicState.currentTrackId)
-      ) {
-        musicState.handleLocalTrackRemoved(musicState.currentTrackId);
-      }
-    }
   },
 
   navigateTo: async (nav) => {
@@ -427,14 +411,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshMediaAssets: async () => {
-    try {
-      const [wps, snds] = await Promise.all([
-        window.workbenchAPI.wallpapers.list(),
-        window.workbenchAPI.wallpapers.listSounds(),
-      ]);
-      set({ customWallpapers: wps || [], customSounds: snds || [] });
-    } catch {
-      set({ customWallpapers: [], customSounds: [] });
+    const [wps, snds] = await Promise.all([
+      window.workbenchAPI.wallpapers.list().catch(() => null),
+      window.workbenchAPI.wallpapers.listSounds().catch(() => null),
+    ]);
+    set({ customWallpapers: wps ?? [], customSounds: snds ?? [] });
+    const music = useFocusMusicStore.getState();
+    if (snds && music.currentTrackId.startsWith('custom:') && !snds.some(s => s.id === music.currentTrackId)) {
+      music.handleLocalTrackRemoved(music.currentTrackId);
     }
   },
 
