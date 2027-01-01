@@ -177,6 +177,7 @@ const MainWorkbench: React.FC = () => {
     });
     const unsubTray = window.workbenchAPI.system.onTrayAction((action) => {
       if (action === 'checkin') setActiveModule('checkin');
+      if (action === 'focus') void useAppStore.getState().openFocusScreen();
     });
     pomoBroadcast();
     return () => {

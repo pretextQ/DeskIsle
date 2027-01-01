@@ -165,7 +165,12 @@ function refreshTrayTooltipAndMenu(): void {
       label: isFocusOpen ? '退出全屏沉浸专注' : '进入全屏沉浸专注',
       click: () => {
         if (isFocusOpen) closeFocusScreen();
-        else openFocusScreen();
+        else {
+          // 先让编辑器完成离开检查，避免在冲突对话框上直接切入全屏。
+          focusMainWindow();
+          const win = mainWindow;
+          if (win && !win.isDestroyed()) sendWhenReady(win, () => win.webContents.send('tray:action', 'focus'));
+        }
       },
     },
     {

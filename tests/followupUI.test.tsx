@@ -199,3 +199,40 @@ it.each(['switch', 'restore'])('[R11] %s 成功后插件刷新失败不应误报
   await act(async () => { await retry!.onClick(); });
   expect(reload).toHaveBeenCalledTimes(2);
 });
+
+it('[R13] 笔记保存失败时不应在笔记界面启用沉浸模式', async () => {
+  let external!: (value: boolean) => void;
+  const closeFocusScreen = vi.fn();
+  Object.assign(window.workbenchAPI, {
+    system: { ...api.system, closeFocusScreen, onImmersiveChanged: (handler: typeof external) => { external = handler; } },
+  });
+  await app().init();
+  await app().setActiveModule('notes');
+  await act(async () => root.render(<NotesView />));
+  save.mockRejectedValueOnce(Error('cannot save'));
+  await typeTitle('draft');
+  await act(async () => { external(true); });
+  expect(app().activeModule).toBe('notes');
+  expect(app().isImmersive).toBe(false);
+  expect(app().focusScreenOpen).toBe(false);
+  expect(closeFocusScreen).toHaveBeenCalledOnce();
+});
+
+it('[R13] 取消笔记冲突时不请求主进程进入全屏', async () => {
+  const openFocusScreen = vi.fn();
+  Object.assign(window.workbenchAPI, { system: { ...api.system, openFocusScreen } });
+  await app().setActiveModule('notes');
+  await act(async () => root.render(<NotesView />));
+  await typeTitle('my draft');
+  save.mockResolvedValueOnce({ ...notes[0], conflict: true, diskNote: notes[0] } as any);
+  let pending!: Promise<void>;
+  await act(async () => { pending = app().openFocusScreen(); });
+  expect(document.body.textContent).toContain('检测到笔记外部变更');
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await pending;
+  });
+  expect(openFocusScreen).not.toHaveBeenCalled();
+  expect(app()).toMatchObject({ activeModule: 'notes', isImmersive: false, focusScreenOpen: false });
+  expect(title().value).toBe('my draft');
+});

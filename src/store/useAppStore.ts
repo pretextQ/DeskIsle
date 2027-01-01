@@ -131,6 +131,7 @@ function applyThemeToDom(effective: 'light' | 'dark', accent: AccentPreset = 'sk
 let dashboardToggleQueue: Promise<void> = Promise.resolve();
 
 // IPC 可能晚于计时结束返回。串行执行，自动关闭只释放自动开启的勿扰。
+let immersiveRevision = 0;
 let mediaRevision = 0;
 let dndQueue: Promise<unknown> = Promise.resolve();
 
@@ -216,21 +217,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       register(
         window.workbenchAPI.system.onFocusScreenClosed(() => {
+          immersiveRevision++;
           set({ focusScreenOpen: false, isImmersive: false });
         })
       );
       register(
-        window.workbenchAPI.system.onImmersiveChanged?.((immersive) => {
-          if (immersive) {
-            get().setActiveModule('pomodoro');
-            set({
-              isImmersive: true,
-              focusScreenOpen: true,
-              scenePickerOpen: false,
-            });
-          } else {
+        window.workbenchAPI.system.onImmersiveChanged?.(async (immersive) => {
+          const revision = ++immersiveRevision;
+          if (!immersive) {
             set({ isImmersive: false, focusScreenOpen: false });
+            return;
           }
+          const guard = get().beforeLeaveNotes;
+          if (guard && get().activeModule !== 'pomodoro') {
+            const allowed = await guard().catch(() => false);
+            if (revision !== immersiveRevision) return;
+            if (!allowed) {
+              await get().closeFocusScreen();
+              return;
+            }
+          }
+          set({ activeModule: 'pomodoro', isImmersive: true, focusScreenOpen: true, scenePickerOpen: false });
         })
       );
       register(
@@ -260,6 +267,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         initialized: true,
       });
       useFocusMusicStore.getState().hydrateFromConfig(cfg.focusScreen);
+      const initialImmersive = ++immersiveRevision;
       const initialMedia = ++mediaRevision;
 
       // Hydrate secondary runtime state in background so initial splash screen unblocks immediately
@@ -272,8 +280,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]).then(([floatOpen, focusOpen, wps, dnd, updState]) => {
         set((s) => ({
           floatingTimerOpen: Boolean(floatOpen),
-          focusScreenOpen: Boolean(focusOpen),
-          isImmersive: Boolean(focusOpen),
+          focusScreenOpen: initialImmersive === immersiveRevision ? Boolean(focusOpen) : s.focusScreenOpen,
+          isImmersive: initialImmersive === immersiveRevision ? Boolean(focusOpen) : s.isImmersive,
           customWallpapers: initialMedia === mediaRevision ? wps : s.customWallpapers,
           dndStatus: dnd || s.dndStatus,
           updateState: updState ?? s.updateState,
@@ -351,14 +359,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openFocusScreen: async () => {
+    const revision = ++immersiveRevision;
     const guard = get().beforeLeaveNotes;
     if (guard && !(await guard())) return;
+    if (revision !== immersiveRevision) return;
     set({ activeModule: 'pomodoro', scenePickerOpen: false });
     const opened = await window.workbenchAPI.system.openFocusScreen();
-    set({ focusScreenOpen: opened, isImmersive: opened });
+    if (revision === immersiveRevision) set({ focusScreenOpen: opened, isImmersive: opened });
   },
 
   closeFocusScreen: async () => {
+    immersiveRevision++;
     set({ focusScreenOpen: false, isImmersive: false });
     try {
       await window.workbenchAPI.system.closeFocusScreen();
