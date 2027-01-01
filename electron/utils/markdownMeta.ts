@@ -1,4 +1,4 @@
-import { isMap, isNode, parseDocument } from 'yaml';
+import { isMap, isNode, isScalar, isSeq, parseDocument } from 'yaml';
 
 export interface ParsedMarkdownFile {
   frontmatter: Record<string, unknown>;
@@ -19,10 +19,26 @@ function escapeYamlString(val: string): string {
 
 const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
+// 标签是标识符。YAML 数字转为 JS number 后会丢失前导零和长数字的精度。
+function readTag(node: unknown, value: unknown): unknown {
+  return isScalar(node) && typeof node.value === 'number' ? node.source ?? value : value;
+}
+
+function readTags(node: unknown, value: unknown): unknown {
+  if (isSeq(node) && Array.isArray(value)) {
+    return value.map((tag, i) => readTag(node.items[i], tag));
+  }
+  return readTag(node, value);
+}
+
 function parseFrontmatter(source: string): Record<string, unknown> {
   try {
     const doc = parseDocument(source);
-    if (!doc.errors.length && isMap(doc.contents)) return doc.toJS({ maxAliasCount: 50 });
+    if (!doc.errors.length && isMap(doc.contents)) {
+      const data = doc.toJS({ maxAliasCount: 50 });
+      if ('tags' in data) data.tags = readTags(doc.get('tags', true), data.tags);
+      return data;
+    }
   } catch {
     // 无法解析时仍可阅读正文，写回前会再次检查原文。
   }
@@ -49,6 +65,11 @@ function patchFrontmatter(original: string, fields: string[]): string {
     if (!isNode(node) || !node.range) {
       additions.push(field);
       continue;
+    }
+    if (key === 'tags') {
+      const tags = readTags(node, node.toJSON());
+      const items = Array.isArray(tags) ? tags : typeof tags === 'string' ? tags.split(',') : [];
+      if (JSON.stringify(items.map(t => String(t).trim()).filter(Boolean)) === JSON.stringify(JSON.parse(value))) continue;
     }
     const [start, end] = node.range;
     const current = original.slice(start, end);

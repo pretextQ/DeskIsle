@@ -191,3 +191,13 @@ it('[R07] 外部 YAML 损坏时仍能独立保留冲突副本', () => {
   expect(() => saveNoteWithConflictCheck(notes(), { ...payload, forceOverwrite: true })).toThrow(/YAML/);
   expect(fs.readFileSync(noteFile(), 'utf8')).toBe(broken);
 });
+
+it('[R17] 保留旧版可读的数字标签前导零', () => {
+  fs.writeFileSync(noteFile(), '---\ntitle: A Book\ntags: [001, 010, 2025]\n---\nhello');
+  const before = readNoteDetailFromDisk(notes(), 'live.md');
+  const after = saveNoteWithConflictCheck(notes(), { path: 'live.md', content: 'edit', tags: before.tags });
+  expect(after.tags).toEqual(['001', '010', '2025']);
+  expect(fs.readFileSync(noteFile(), 'utf8')).toContain('tags: [001, 010, 2025]');
+  const changed = saveNoteWithConflictCheck(notes(), { path: 'live.md', content: 'new', tags: ['001', '02'] });
+  expect(changed.tags).toEqual(['001', '02']);
+});
