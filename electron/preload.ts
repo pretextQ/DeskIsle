@@ -6,8 +6,24 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 
+let prepareQuit: (() => Promise<boolean>) | undefined;
+subscribe<number>('app:prepare-quit', async (id) => {
+  let allowed = false;
+  try {
+    allowed = prepareQuit ? await prepareQuit() : true;
+  } catch {
+    // 保存处理异常时同样拒绝退出，保留当前编辑器。
+    allowed = false;
+  }
+  ipcRenderer.send('app:quit-result', id, allowed);
+});
+
 const api = {
   system: {
+    onPrepareQuit: (cb: () => Promise<boolean>) => {
+      prepareQuit = cb;
+      return () => { if (prepareQuit === cb) prepareQuit = undefined; };
+    },
     getConfig: () => ipcRenderer.invoke('system:getConfig'),
     updateConfig: (patch: unknown) => ipcRenderer.invoke('system:updateConfig', patch),
     chooseWorkspaceDir: () => ipcRenderer.invoke('system:chooseWorkspaceDir'),

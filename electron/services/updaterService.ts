@@ -39,7 +39,7 @@ const STARTUP_CHECK_DELAY_MS = 5_000;
 
 export interface UpdaterServiceOptions {
   onStateChanged: (state: UpdateState) => void;
-  prepareBeforeInstallQuit: () => Promise<void>;
+  prepareBeforeInstallQuit: () => Promise<boolean | void>;
   getAppVersion?: () => string;
   isPackaged?: boolean;
 }
@@ -76,7 +76,7 @@ function removeFileQuietly(filePath: string | null | undefined): void {
 
 export class UpdaterService {
   private readonly onStateChanged: (state: UpdateState) => void;
-  private readonly prepareBeforeInstallQuit: () => Promise<void>;
+  private readonly prepareBeforeInstallQuit: () => Promise<boolean | void>;
   private readonly getAppVersion: () => string;
   private readonly isPackaged: boolean;
   private readonly installKind: UpdateInstallKind;
@@ -86,6 +86,7 @@ export class UpdaterService {
   private downloadAbort: AbortController | null = null;
   private downloadGeneration = 0;
   private cancelRequested = false;
+  private pendingInstall: (() => void) | null = null;
 
   constructor(options: UpdaterServiceOptions) {
     this.onStateChanged = options.onStateChanged;
@@ -833,27 +834,11 @@ export class UpdaterService {
       ].join('\r\n');
       fs.writeFileSync(scriptPath, psScript, 'utf-8');
 
-      this.setState({ status: 'installing' });
-      await this.prepareBeforeInstallQuit();
-
-      spawn(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-        {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-          env: {
-            ...process.env,
-            DESKISLE_UPD_PID: String(process.pid),
-            DESKISLE_UPD_SRC: filePath,
-            DESKISLE_UPD_OLD: oldExe,
-            DESKISLE_UPD_FINAL: finalExe,
-          },
-        }
-      ).unref();
-      this.scheduleQuit();
-      return { ok: true };
+      return this.quitForInstall(scriptPath, {
+        DESKISLE_UPD_SRC: filePath,
+        DESKISLE_UPD_OLD: oldExe,
+        DESKISLE_UPD_FINAL: finalExe,
+      });
     }
 
     if (this.installKind === 'win-setup') {
@@ -874,26 +859,10 @@ export class UpdaterService {
       ].join('\r\n');
       fs.writeFileSync(scriptPath, psScript, 'utf-8');
 
-      this.setState({ status: 'installing' });
-      await this.prepareBeforeInstallQuit();
-
-      spawn(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-        {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-          env: {
-            ...process.env,
-            DESKISLE_UPD_PID: String(process.pid),
-            DESKISLE_UPD_SRC: filePath,
-            DESKISLE_UPD_LAUNCH: process.execPath,
-          },
-        }
-      ).unref();
-      this.scheduleQuit();
-      return { ok: true };
+      return this.quitForInstall(scriptPath, {
+        DESKISLE_UPD_SRC: filePath,
+        DESKISLE_UPD_LAUNCH: process.execPath,
+      });
     }
 
     if (this.installKind === 'win-zip') {
@@ -910,28 +879,12 @@ export class UpdaterService {
       const scriptPath = path.join(tempDir, 'apply-win-zip.ps1');
       fs.writeFileSync(scriptPath, winZipUpdateScript, 'utf-8');
 
-      this.setState({ status: 'installing' });
-      await this.prepareBeforeInstallQuit();
-
-      spawn(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-        {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-          env: {
-            ...process.env,
-            DESKISLE_UPD_PID: String(process.pid),
-            DESKISLE_UPD_SRC: filePath,
-            DESKISLE_UPD_DIR: installDir,
-            DESKISLE_UPD_STAGE: stageDir,
-            DESKISLE_UPD_LAUNCH: process.execPath,
-          },
-        }
-      ).unref();
-      this.scheduleQuit();
-      return { ok: true };
+      return this.quitForInstall(scriptPath, {
+        DESKISLE_UPD_SRC: filePath,
+        DESKISLE_UPD_DIR: installDir,
+        DESKISLE_UPD_STAGE: stageDir,
+        DESKISLE_UPD_LAUNCH: process.execPath,
+      });
     }
 
     shell.showItemInFolder(filePath);
@@ -942,11 +895,39 @@ export class UpdaterService {
     };
   }
 
-  private scheduleQuit(): void {
+  private async quitForInstall(scriptPath: string, variables: Record<string, string>) {
+    this.setState({ status: 'installing' });
+    if (await this.prepareBeforeInstallQuit() === false) {
+      this.setState({ status: 'ready' });
+      return { ok: false, message: '已取消更新，请先完成保存后重试。' };
+    }
+    // 渲染进程在保存确认后仍可能阻止卸载。仅在最终 quit 事件中启动安装程序。
+    this.pendingInstall = () => {
+      spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: { ...process.env, DESKISLE_UPD_PID: String(process.pid), ...variables },
+        }
+      ).unref();
+    };
     app.quit();
-    setTimeout(() => {
-      app.exit(0);
-    }, 2500).unref();
+    return { ok: true };
+  }
+
+  cancelPendingInstall(): void {
+    if (!this.pendingInstall) return;
+    this.pendingInstall = null;
+    this.setState({ status: 'ready' });
+  }
+
+  launchPendingInstall(): void {
+    const launch = this.pendingInstall;
+    this.pendingInstall = null;
+    launch?.();
   }
 
   skipVersion(version: string | null): UpdateState {

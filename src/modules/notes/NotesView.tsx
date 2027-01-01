@@ -388,6 +388,11 @@ export const NotesView: React.FC = () => {
 
   useEffect(() => {
     useAppStore.setState({ beforeLeaveNotes: beforeLeave });
+    const unsubscribe = window.workbenchAPI.system.onPrepareQuit?.(async () => {
+      const saved = await flushPendingSave();
+      if (!saved) useAppStore.getState().setUpdateModalOpen(false);
+      return saved && !hasConflictRef.current && !pendingSaveRef.current;
+    });
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (!pendingSaveRef.current && !savingRef.current && !hasConflictRef.current) return;
       event.preventDefault();
@@ -398,6 +403,7 @@ export const NotesView: React.FC = () => {
     return () => {
       useAppStore.setState({ beforeLeaveNotes: undefined });
       resumeRef.current?.(false);
+      unsubscribe?.();
       window.removeEventListener('beforeunload', onBeforeUnload);
       void flushPendingSave();
     };

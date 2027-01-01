@@ -3,7 +3,9 @@ import path from 'node:path';
 import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, net, protocol, screen, shell, Tray } from 'electron';
 import { pathToFileURL } from 'node:url';
 import { loadConfig, type AccentPreset, type FocusScreenSettings } from './config';
-import { closeDatabase, getDb, initDatabase } from './db/database';
+import { workspaceIsBusy } from './workspaceAccess';
+import { confirmRendererSaved } from './services/quitGuard';
+import { closeDatabase, initDatabase } from './db/database';
 import { registerAllIpc } from './ipc';
 import { seedExamplePluginsIfNeeded } from './plugins/builtinExamples';
 import {
@@ -57,6 +59,7 @@ let floatingWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let currentWindowIsDark = false;
+let checkingQuit = false;
 let dndQuitCleaned = false;
 let dndManager: DndManager | null = null;
 let updaterService: UpdaterService | null = null;
@@ -173,7 +176,6 @@ function refreshTrayTooltipAndMenu(): void {
     {
       label: '完全退出',
       click: () => {
-        isQuitting = true;
         app.quit();
       },
     },
@@ -368,14 +370,14 @@ function createMainWindow(): BrowserWindow {
       win.hide();
       return;
     }
-    if (!isQuitting && !cfg.closeToTray) {
-      isQuitting = true;
-      if (floatingWindow && !floatingWindow.isDestroyed()) {
-        floatingWindow.destroy();
-        floatingWindow = null;
-      }
+    if (!isQuitting) {
+      event.preventDefault();
       app.quit();
     }
+  });
+  win.webContents.on('will-prevent-unload', () => {
+    isQuitting = false;
+    updaterService?.cancelPendingInstall();
   });
 
   win.on('closed', () => {
@@ -914,6 +916,28 @@ function setupPluginProtocol(): void {
   });
 }
 
+async function prepareQuit(): Promise<boolean> {
+  if (checkingQuit || isQuitting) return false;
+  checkingQuit = true;
+  try {
+    const win = mainWindow;
+    if (win && !win.isDestroyed() && !win.webContents.isCrashed()) {
+      if (!(await confirmRendererSaved(win.webContents)) || win !== mainWindow) {
+        if (mainWindow) focusMainWindow();
+        return false;
+      }
+    }
+    if (workspaceIsBusy()) {
+      dialog.showErrorBox('暂时无法退出', '工作区操作尚未完成，请稍后重试。');
+      return false;
+    }
+    isQuitting = true;
+    return true;
+  } finally {
+    checkingQuit = false;
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -965,22 +989,7 @@ if (!gotLock) {
           mainWindow.webContents.send('updater:state-changed', state);
         }
       },
-      prepareBeforeInstallQuit: async () => {
-        try {
-          getDb().persistNow();
-        } catch {
-          // ignore if db not ready
-        }
-        isQuitting = true;
-        if (dndManager && dndManager.isActive() && !dndQuitCleaned) {
-          dndQuitCleaned = true;
-          await Promise.race([
-            dndManager.dispose().catch(() => {}),
-            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-          ]);
-        }
-        closeDatabase();
-      },
+      prepareBeforeInstallQuit: prepareQuit,
     });
 
     registerAllIpc({
@@ -1084,25 +1093,29 @@ if (!gotLock) {
   });
 
   app.on('before-quit', (event) => {
-    isQuitting = true;
+    if (isQuitting) return;
+    event.preventDefault();
+    void prepareQuit().then(allowed => { if (allowed) app.quit(); });
+  });
+
+  // A window can still veto beforeunload. Release services only after all windows close.
+  app.on('will-quit', (event) => {
     updaterService?.dispose();
     if (dndManager && !dndQuitCleaned) {
       event.preventDefault();
       dndQuitCleaned = true;
       const cleanup = dndManager.dispose().catch(() => {});
       const guard = new Promise<void>((resolve) => setTimeout(resolve, 2600));
-      Promise.race([cleanup, guard]).finally(() => {
-        closeDatabase();
-        app.quit();
-      });
+      // 清理可能同步完成，等 Electron 处理本轮 preventDefault 后再继续退出。
+      void Promise.race([cleanup, guard]).finally(() => setImmediate(() => app.quit()));
       return;
     }
     closeDatabase();
   });
 
+  app.on('quit', () => updaterService?.launchPendingInstall());
+
   app.on('window-all-closed', () => {
-    if (isQuitting) {
-      app.quit();
-    }
+    if (!isQuitting) app.quit();
   });
 }

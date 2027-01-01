@@ -13,9 +13,11 @@ import { saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 
 let root = '', ws = '';
 const handlers: Record<string, Function> = {};
+vi.mock('node:child_process', () => ({ spawn: vi.fn(() => ({ unref: vi.fn() })) }));
 vi.mock('electron', () => ({
+  net: { fetch: vi.fn() },
   ipcMain: { handle: (name: string, cb: Function) => { handlers[name] = cb; }, on: () => {} },
-  app: { getPath: (n: string) => n === 'appData' ? root : path.join(root, n) },
+  app: { quit: vi.fn(), getPath: (n: string) => n === 'appData' ? root : path.join(root, n) },
 }));
 
 beforeEach(async () => {
@@ -42,6 +44,36 @@ const noteFile = () => path.join(notes(), 'live.md');
 const inputZip = () => path.join(root, 'input.zip');
 const archive = (file: string) => JSZip.loadAsync(fs.readFileSync(file));
 const backedDb = () => new JSZip().file('.workbench/workbench.sqlite', fs.readFileSync(getDb().getFilePath()!));
+
+it('[R01] 保存被拒或窗口阻止卸载时不启动更新，最终退出只启动一次', async () => {
+  const { app } = await import('electron');
+  const { spawn } = await import('node:child_process');
+  const { UpdaterService } = await import('../electron/services/updaterService');
+  const prepare = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const updater = new UpdaterService({
+    isPackaged: true, getAppVersion: () => '1.4.0', onStateChanged: () => {}, prepareBeforeInstallQuit: prepare,
+  });
+  const file = path.join(root, 'mock.exe');
+  fs.writeFileSync(file, 'test');
+  Object.assign(updater, {
+    installKind: 'win-setup',
+    state: { ...updater.getState(), status: 'ready', release: { version: '1.5.0' }, downloadedFilePath: file },
+  });
+  expect((await updater.installAndRestart()).ok).toBe(false);
+  expect(updater.getState().status).toBe('ready');
+  expect(app.quit).not.toHaveBeenCalled();
+  expect((await updater.installAndRestart()).ok).toBe(true);
+  expect(app.quit).toHaveBeenCalledOnce();
+  updater.cancelPendingInstall();
+  updater.launchPendingInstall();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(updater.getState().status).toBe('ready');
+  expect((await updater.installAndRestart()).ok).toBe(true);
+  expect(spawn).not.toHaveBeenCalled();
+  updater.launchPendingInstall();
+  updater.launchPendingInstall();
+  expect(spawn).toHaveBeenCalledOnce();
+});
 
 it('[R02] 恢复前应保全工作区内的历史备份', async () => {
   await exportWorkspaceZip(ws, inputZip());

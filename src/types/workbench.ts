@@ -595,6 +595,7 @@ export interface RestoreBackupResult {
 
 export interface WorkbenchAPI {
   system: {
+    onPrepareQuit: (cb: () => Promise<boolean>) => () => void;
     getConfig: () => Promise<AppConfig>;
     updateConfig: (patch: Partial<AppConfig>) => Promise<AppConfig>;
     chooseWorkspaceDir: () => Promise<string | null>;
