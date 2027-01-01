@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ipcMain } from 'electron';
-import { dailyFocus } from '../db/focusTotals';
+import { dailyFocus, refreshTodoFocus, todoFocusBase } from '../db/focusTotals';
 import { getDb, type LocalDatabase } from '../db/database';
 
 function formatDate(d: Date): string {
@@ -1160,11 +1160,12 @@ export function registerTodoIpc(): void {
   });
 
   // 撤销凭据仅由主进程持有快照，切换或恢复数据库后自动失效。
-  const deleted = new Map<string, { db: LocalDatabase; todo: RawTodoRow; subtasks: RawSubtaskRow[] }>();
+  const deleted = new Map<string, { db: LocalDatabase; todo: RawTodoRow; subtasks: RawSubtaskRow[]; base: ReturnType<typeof todoFocusBase> }>();
   ipcMain.handle('todo:remove', (_e, id: number) => {
     const db = getDb();
     const todo = db.get<RawTodoRow>('SELECT * FROM todos WHERE id = ?', [id]);
     if (!todo) throw new Error('待办已删除');
+    const base = todoFocusBase(db, id);
     const subtasks = db.all<RawSubtaskRow>('SELECT * FROM todo_subtasks WHERE todo_id = ?', [id]);
     db.transaction(() => {
       db.run('DELETE FROM todo_subtasks WHERE todo_id = ?', [id]);
@@ -1172,7 +1173,7 @@ export function registerTodoIpc(): void {
       syncTodayCheckinCompletedTodos(db);
     });
     const token = randomUUID();
-    deleted.set(token, { db, todo, subtasks });
+    deleted.set(token, { db, todo, subtasks, base });
     setTimeout(() => deleted.delete(token), 60_000).unref();
     return token;
   });
@@ -1189,6 +1190,7 @@ export function registerTodoIpc(): void {
         db.run(`INSERT INTO ${table} VALUES (${values.map(() => '?').join(', ')})`, values);
       };
       restoreRow('todos', todo);
+      if (snapshot.base) refreshTodoFocus(db, todo.id, snapshot.base, todo.updated_at);
       for (const child of subtasks) restoreRow('todo_subtasks', child);
       if (todo.goal_id && !db.get('SELECT id FROM todo_goals WHERE id = ?', [todo.goal_id])) {
         db.run('UPDATE todos SET goal_id = NULL, goal_credited = 0 WHERE id = ?', [todo.id]);

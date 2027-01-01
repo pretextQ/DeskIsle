@@ -281,6 +281,22 @@ it('[R09] 换算多个待办时累计取整，撤回后保留手动进度', () =
   expect(getGoalById(db, goal.id)).toMatchObject({ current_value: 17, today_delta: 0 });
 });
 
+it('[R10] 撤销待办时只扣除已删除的会话', () => {
+  const { todo, session } = createSession(90, 3);
+  const token = handlers['todo:remove'](null, todo.id);
+  handlers['pomodoro:deleteSession'](null, session.id);
+  expect(handlers['todo:restore'](null, token)).toMatchObject({ actual_minutes: 90, actual_pomodoros: 3 });
+});
+
+it('[R10] 撤销删除不应恢复期间已删除的专注时长', () => {
+  const { todo, session } = createSession();
+  const token = handlers['todo:remove'](null, todo.id);
+  handlers['pomodoro:deleteSession'](null, session.id);
+  expect(getDb().all('SELECT * FROM pomodoro_sessions')).toHaveLength(0);
+  const restored = handlers['todo:restore'](null, token);
+  expect(restored).toMatchObject({ actual_minutes: 0, actual_pomodoros: 0 });
+});
+
 it('[R17] 保留旧版可读的数字标签前导零', () => {
   fs.writeFileSync(noteFile(), '---\ntitle: A Book\ntags: [001, 010, 2025]\n---\nhello');
   const before = readNoteDetailFromDisk(notes(), 'live.md');
