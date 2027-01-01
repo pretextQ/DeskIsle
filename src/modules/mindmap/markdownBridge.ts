@@ -9,7 +9,9 @@ export function mindMapToMarkdown(root: MindMapNode, depth = 0): string {
     lines.push(`\n## ${root.text}`);
   } else {
     const indent = '  '.repeat(depth - 2);
-    lines.push(`${indent}- ${root.text}`);
+    // 列表项中的任务标记是节点原文。已有的反斜线同样要保留。
+    const text = root.text.replace(/^(?=\\*\[[ xX]\])/, '\\');
+    lines.push(`${indent}- ${text}`);
   }
   for (const ch of root.children || []) {
     lines.push(mindMapToMarkdown(ch, depth + 1));
@@ -57,7 +59,10 @@ export function markdownToMindMap(md: string, fallbackTitle = '导入的思维�
     if (listMatch) {
       const indentLevel = Math.floor(listMatch[1].length / 2);
       const level = Math.max(1, currentHeadingLevel + 1 + indentLevel);
-      const text = listMatch[2].replace(/^\[[ xX]\]\s*/, '').trim();
+      const text = listMatch[2]
+        .replace(/^\[[ xX]\]\s*/, '')
+        .replace(/^\\(?=\\*\[[ xX]\])/, '')
+        .trim();
       const node: MindMapNode = { id: uid(), text, children: [] };
       while (stack.length > 1 && stack[stack.length - 1].level >= level) {
         stack.pop();

@@ -12,6 +12,7 @@ import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
 import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
 import { registerPluginsIpc } from '../electron/ipc/plugins.ipc';
 import { readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
+import { markdownToMindMap, mindMapToMarkdown } from '../src/modules/mindmap/markdownBridge';
 import { installPluginFromBundle } from '../electron/plugins/pluginManager';
 
 let root = '', ws = '';
@@ -344,6 +345,21 @@ it.each(['Zip', 'Bundle'])('[R12] %s 新增权限确认前保持旧版，允许�
   expect((await install()).plugin.manifest.permissions).toEqual(['theme']);
   await install();
   expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+});
+
+it('[R16] 导图文本包含完成标记时，来回转换保留完整文字', () => {
+  const tree = markdownToMindMap('# One\n## Two\n- Three\n  - Four\n');
+  tree.children[0].children[0].children[0].text = '[x] Done';
+  const copy = markdownToMindMap(mindMapToMarkdown(tree));
+  expect(copy.children[0].children[0].children[0].text).toBe('[x] Done');
+});
+
+it.each(['[ ] task', '[X] Done', '\\[x] text', '\\\\[X] text'])('[R16] 保留字面前缀 %s，仍支持真实任务列表', text => {
+  const tree = markdownToMindMap('# One\n## Two\n- [x] Three\n');
+  const item = tree.children[0].children[0];
+  expect(item.text).toBe('Three');
+  item.text = text;
+  expect(markdownToMindMap(mindMapToMarkdown(tree)).children[0].children[0].text).toBe(text);
 });
 
 it('[R17] 保留旧版可读的数字标签前导零', () => {
