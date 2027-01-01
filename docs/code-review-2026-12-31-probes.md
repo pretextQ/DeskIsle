@@ -8,7 +8,15 @@
 | [核心用例](#core) | R02、R03、R06a–c、R07、R08a–b、R09、R10、R12、R16、R17 | 13 个用例，使用临时文件、SQL.js 和模拟 IPC |
 | [组件用例](#ui) | R04、R05、R11、R13、R14、R15 | 8 个用例，使用 jsdom、React、Tiptap 和模拟 IPC。R05 分导图与流程图，R11 分切换与恢复 |
 
-## 运行方法
+## 当前版本的回归测试（2027-01-01）
+
+本页保留复审时的原始代码。当前版本已纳入这些场景并扩展到 41 项，详见[修复清单和验证范围](./code-review-2026-12-31-followup.md#fix-verification)。直接运行仓库内的测试即可，无需复制下方代码或覆盖测试文件。
+
+```powershell
+node node_modules/vitest/vitest.mjs run --no-cache tests/quitGuard.test.ts tests/followupCore.test.ts tests/followupUI.test.tsx
+```
+
+## 在原始复审版本上复现（3de2be4）
 
 在独立的项目副本中按锁文件安装依赖。将本页的两个 TypeScript 代码块分别保存到标题指定的路径，保留组件用例首行的 jsdom 环境声明。在项目根目录运行以下命令。
 
