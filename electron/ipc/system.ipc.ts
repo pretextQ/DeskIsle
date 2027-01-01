@@ -1,3 +1,5 @@
+import { lockWorkspace } from '../workspaceAccess';
+import { handleWorkspaceWrite } from './workspaceWrite';
 import { app, dialog, ipcMain, Notification, shell } from 'electron';
 import type { DndStatus } from '../../src/types/workbench';
 import { isPortableMode, loadConfig, updateConfig, type AppConfig, type FocusScreenSettings } from '../config';
@@ -43,7 +45,9 @@ export function registerSystemIpc(ctx: SystemIpcContext): void {
       if (!patch.workspacePath?.trim()) throw new Error('工作区路径不能为空');
       const target = path.resolve(patch.workspacePath);
       changingWorkspace = true;
+      let unlock: (() => void) | undefined;
       try {
+        unlock = await lockWorkspace();
         getDb().persistNow();
         const candidate = await LocalDatabase.open(path.join(target, '.workbench', 'workbench.sqlite'));
         try {
@@ -58,6 +62,7 @@ export function registerSystemIpc(ctx: SystemIpcContext): void {
         activateDatabase(candidate);
         ctx.setWorkspacePath(target);
       } finally {
+        unlock?.();
         changingWorkspace = false;
       }
     } else {
@@ -89,7 +94,7 @@ export function registerSystemIpc(ctx: SystemIpcContext): void {
     }
   });
 
-  ipcMain.handle('system:exportBackupZip', async () => {
+  handleWorkspaceWrite('system:exportBackupZip', async () => {
     const stamp = new Date().toISOString().slice(0, 10);
     const res = await dialog.showSaveDialog({
       title: '导出工作台全量备份',
@@ -128,7 +133,7 @@ export function registerSystemIpc(ctx: SystemIpcContext): void {
     }
   });
 
-  ipcMain.handle('system:reindexWorkspace', () => {
+  handleWorkspaceWrite('system:reindexWorkspace', () => {
     return reindexWorkspace(ctx.getWorkspacePath());
   });
 

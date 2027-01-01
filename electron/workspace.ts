@@ -1,3 +1,4 @@
+import { lockWorkspace } from './workspaceAccess';
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -530,6 +531,7 @@ export async function restoreWorkspaceZip(
       options?.preBackupDir ?? path.join(path.dirname(workspacePath), 'DeskIsle-恢复前备份');
     const preBackupPath = path.join(preBackupDir, `恢复前自动备份-${stamp}.zip`);
 
+    let unlock: (() => void) | undefined;
     let restoredFiles = 0;
     try {
       for (const item of normalizedEntries) {
@@ -555,6 +557,7 @@ export async function restoreWorkspaceZip(
         stagedDb.close(false);
       }
 
+      unlock = await lockWorkspace();
       await exportWorkspaceZip(workspacePath, preBackupPath);
       const rollbackDir = makeRestoreTempDir(workspacePath, 'rollback');
       const moves: Array<{ from: string; to: string }> = [];
@@ -596,6 +599,7 @@ export async function restoreWorkspaceZip(
         }
       }
     } finally {
+      unlock?.();
       try {
         fs.rmSync(stagingDir, { recursive: true, force: true });
       } catch {

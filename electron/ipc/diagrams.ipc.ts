@@ -1,3 +1,4 @@
+import { handleWorkspaceWrite } from './workspaceWrite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ipcMain } from 'electron';
@@ -96,7 +97,7 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
     return JSON.parse(fs.readFileSync(full, 'utf-8'));
   });
 
-  ipcMain.handle('diagrams:saveMindMap', (_e, doc: Record<string, unknown>) => {
+  handleWorkspaceWrite('diagrams:saveMindMap', (_e, doc: Record<string, unknown>) => {
     const id = sanitizeFileName(String(doc.id || `mm-${Date.now()}`));
     const now = new Date().toISOString();
     const nextDoc = {
@@ -149,7 +150,7 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
     return JSON.parse(fs.readFileSync(full, 'utf-8'));
   });
 
-  ipcMain.handle('diagrams:saveFlowchart', (_e, doc: Record<string, unknown>) => {
+  handleWorkspaceWrite('diagrams:saveFlowchart', (_e, doc: Record<string, unknown>) => {
     const id = sanitizeFileName(String(doc.id || `fc-${Date.now()}`));
     const now = new Date().toISOString();
     const nextDoc = {
@@ -199,7 +200,7 @@ export function registerDiagramsIpc(getWorkspacePath: () => string): void {
     return nextDoc;
   });
 
-  ipcMain.handle('diagrams:remove', (_e, kind: 'mindmap' | 'flowchart', id: string) => {
+  handleWorkspaceWrite('diagrams:remove', (_e, kind: 'mindmap' | 'flowchart', id: string) => {
     try {
       const full = findDiagramFile(kind, id);
       fs.unlinkSync(full);

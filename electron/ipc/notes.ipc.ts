@@ -1,3 +1,5 @@
+import { assertWorkspaceWritable } from '../workspaceAccess';
+import { handleWorkspaceWrite } from './workspaceWrite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -157,6 +159,7 @@ export function saveNoteWithConflictCheck(
     saveAsConflictCopy?: boolean;
   }
 ) {
+  assertWorkspaceWritable();
   const relPath = normalizeRelPath(payload.path);
   const fullPath = resolveSafeSubPath(notesRootDir, relPath);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
@@ -263,7 +266,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     return listAllFolders(notesRoot());
   });
 
-  ipcMain.handle('notes:createFolder', (_e, folderPath: string) => {
+  handleWorkspaceWrite('notes:createFolder', (_e, folderPath: string) => {
     const rawSegs = String(folderPath || '')
       .split(/[\\/]/)
       .map((seg) => seg.trim())
@@ -281,7 +284,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     return readNoteDetailFromDisk(notesRoot(), relPath);
   });
 
-  ipcMain.handle(
+  handleWorkspaceWrite(
     'notes:create',
     (
       _e,
@@ -319,7 +322,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     }
   );
 
-  ipcMain.handle(
+  handleWorkspaceWrite(
     'notes:save',
     (
       _e,
@@ -338,7 +341,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     }
   );
 
-  ipcMain.handle('notes:rename', (_e, oldPath: string, newTitleOrPath: string) => {
+  handleWorkspaceWrite('notes:rename', (_e, oldPath: string, newTitleOrPath: string) => {
     const root = notesRoot();
     const oldRel = normalizeRelPath(oldPath);
     const oldFull = resolveSafeSubPath(root, oldRel);
@@ -385,7 +388,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     return upsertNoteIndex(targetRel, newFull, updatedRaw);
   });
 
-  ipcMain.handle('notes:remove', (_e, relPath: string) => {
+  handleWorkspaceWrite('notes:remove', (_e, relPath: string) => {
     const cleanRel = normalizeRelPath(relPath);
     const full = resolveSafeSubPath(notesRoot(), cleanRel);
     if (fs.existsSync(full)) fs.unlinkSync(full);
@@ -424,7 +427,7 @@ export function registerNotesIpc(getWorkspacePath: () => string): void {
     return matches;
   });
 
-  ipcMain.handle('notes:saveAsset', (_e, payload: { filename: string; base64: string }) => {
+  handleWorkspaceWrite('notes:saveAsset', (_e, payload: { filename: string; base64: string }) => {
     const dir = assetsRoot();
     fs.mkdirSync(dir, { recursive: true });
     const rawExt = (path.extname(payload.filename || '.png') || '.png').toLowerCase();

@@ -1,3 +1,4 @@
+import { handleWorkspaceWrite } from './workspaceWrite';
 import { dialog, ipcMain, shell } from 'electron';
 import { loadConfig, updateConfig } from '../config';
 import {
@@ -28,7 +29,7 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     return listInstalledPlugins(ctx.getWorkspacePath(), cfg.disabledPlugins);
   });
 
-  ipcMain.handle('plugins:setEnabled', (_e, id: string, enabled: boolean) => {
+  handleWorkspaceWrite('plugins:setEnabled', (_e, id: string, enabled: boolean) => {
     const cfg = loadConfig();
     const set = new Set(cfg.disabledPlugins);
     if (enabled) set.delete(id);
@@ -37,7 +38,7 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     return listInstalledPlugins(ctx.getWorkspacePath(), nextCfg.disabledPlugins);
   });
 
-  ipcMain.handle('plugins:installFromFolder', async () => {
+  handleWorkspaceWrite('plugins:installFromFolder', async () => {
     const res = await dialog.showOpenDialog({
       title: '选择插件文件夹（需包含 manifest.json）',
       properties: ['openDirectory'],
@@ -48,7 +49,7 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     return { plugin: installed.plugin };
   });
 
-  ipcMain.handle('plugins:installFromZip', async () => {
+  handleWorkspaceWrite('plugins:installFromZip', async () => {
     const res = await dialog.showOpenDialog({
       title: '选择插件 ZIP 压缩包',
       properties: ['openFile'],
@@ -60,13 +61,13 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     return { plugin: installed.plugin };
   });
 
-  ipcMain.handle('plugins:installFromBundle', (_e, bundle: PluginBundlePayload) => {
+  handleWorkspaceWrite('plugins:installFromBundle', (_e, bundle: PluginBundlePayload) => {
     const installed = installPluginFromBundle(ctx.getWorkspacePath(), bundle);
     if (!installed.ok) return { error: installed.error };
     return { plugin: installed.plugin };
   });
 
-  ipcMain.handle('plugins:installExample', (_e, exampleId: string) => {
+  handleWorkspaceWrite('plugins:installExample', (_e, exampleId: string) => {
     const installed = installExamplePlugin(ctx.getWorkspacePath(), exampleId);
     if (!installed.ok) return { error: installed.error };
     return { plugin: installed.plugin };
@@ -76,7 +77,7 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     return fetchOfficialPluginCatalog();
   });
 
-  ipcMain.handle(
+  handleWorkspaceWrite(
     'plugins:installFromCatalog',
     async (_e, item: CatalogInstallRequest) => {
       const workspace = ctx.getWorkspacePath();
@@ -102,7 +103,7 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     }
   );
 
-  ipcMain.handle(
+  handleWorkspaceWrite(
     'plugins:uninstall',
     (_e, pluginId: string, options?: { purgeData?: boolean }) => {
       uninstallPlugin(ctx.getWorkspacePath(), pluginId, options);
@@ -143,10 +144,10 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
   ipcMain.handle('plugins:kvGet', (_e, pluginId: string, key: string) =>
     pluginKvGet(pluginId, key)
   );
-  ipcMain.handle('plugins:kvSet', (_e, pluginId: string, key: string, value: unknown) =>
+  handleWorkspaceWrite('plugins:kvSet', (_e, pluginId: string, key: string, value: unknown) =>
     pluginKvSet(pluginId, key, value)
   );
-  ipcMain.handle('plugins:kvDelete', (_e, pluginId: string, key: string) =>
+  handleWorkspaceWrite('plugins:kvDelete', (_e, pluginId: string, key: string) =>
     pluginKvDelete(pluginId, key)
   );
   ipcMain.handle('plugins:kvList', (_e, pluginId: string) => pluginKvList(pluginId));

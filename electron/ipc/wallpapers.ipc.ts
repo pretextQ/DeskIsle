@@ -1,3 +1,4 @@
+import { handleWorkspaceWrite } from './workspaceWrite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dialog, ipcMain } from 'electron';
@@ -108,7 +109,7 @@ export function registerWallpapersIpc(ctx: SystemIpcContext): void {
     return out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   });
 
-  ipcMain.handle('wallpapers:importFile', async () => {
+  handleWorkspaceWrite('wallpapers:importFile', async () => {
     const res = await dialog.showOpenDialog({
       title: '导入自定义专注壁纸 / 动态视频',
       properties: ['openFile'],
@@ -120,7 +121,7 @@ export function registerWallpapersIpc(ctx: SystemIpcContext): void {
     return importWallpaperFromSource(ctx.getWorkspacePath(), res.filePaths[0]);
   });
 
-  ipcMain.handle('wallpapers:importFromWallpaperEngine', async () => {
+  handleWorkspaceWrite('wallpapers:importFromWallpaperEngine', async () => {
     const defaultPath = detectWallpaperEngineDir();
     const res = await dialog.showOpenDialog({
       title: '选择 Wallpaper Engine 中的动态视频文件 (.mp4 / .webm)',
@@ -134,7 +135,7 @@ export function registerWallpapersIpc(ctx: SystemIpcContext): void {
     return importWallpaperFromSource(ctx.getWorkspacePath(), res.filePaths[0]);
   });
 
-  ipcMain.handle('wallpapers:remove', (_e, filename: string) => {
+  handleWorkspaceWrite('wallpapers:remove', (_e, filename: string) => {
     const dir = getWallpapersDir(ctx.getWorkspacePath());
     const target = resolveSafeSubPath(dir, filename, { requireChild: true });
     if (fs.existsSync(target)) {
@@ -154,7 +155,7 @@ export function registerWallpapersIpc(ctx: SystemIpcContext): void {
     return out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   });
 
-  ipcMain.handle('wallpapers:importSound', async () => {
+  handleWorkspaceWrite('wallpapers:importSound', async () => {
     const res = await dialog.showOpenDialog({
       title: '导入自定义环境白噪音 / 轻音乐',
       properties: ['openFile'],
@@ -190,7 +191,7 @@ export function registerWallpapersIpc(ctx: SystemIpcContext): void {
     return sound ? { sound } : { error: '导入音频失败' };
   });
 
-  ipcMain.handle('wallpapers:importSounds', async () => {
+  handleWorkspaceWrite('wallpapers:importSounds', async () => {
     const res = await dialog.showOpenDialog({
       title: '导入本地专注音乐 / 环境白噪音（可多选）',
       properties: ['openFile', 'multiSelections'],
@@ -230,7 +231,7 @@ export function registerWallpapersIpc(ctx: SystemIpcContext): void {
     return { sounds };
   });
 
-  ipcMain.handle('wallpapers:removeSound', (_e, filename: string) => {
+  handleWorkspaceWrite('wallpapers:removeSound', (_e, filename: string) => {
     const dir = getSoundsDir(ctx.getWorkspacePath());
     const target = resolveSafeSubPath(dir, filename, { requireChild: true });
     if (fs.existsSync(target)) {

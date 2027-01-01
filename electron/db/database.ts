@@ -1,3 +1,4 @@
+import { assertWorkspaceWritable } from '../workspaceAccess';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs, { type Database, type SqlValue } from 'sql.js';
@@ -163,6 +164,7 @@ export class LocalDatabase {
   }
 
   run(sql: string, params: SqlValue[] = [], immediatePersist = false): { changes: number; lastInsertRowid: number } {
+    if (this === activeDb) assertWorkspaceWritable();
     this.db.run(sql, params);
     const changesRow = this.get<{ c: number }>('SELECT changes() AS c');
     const idRow = this.get<{ id: number }>('SELECT last_insert_rowid() AS id');
@@ -181,6 +183,7 @@ export class LocalDatabase {
   }
 
   exec(sql: string): void {
+    if (this === activeDb) assertWorkspaceWritable();
     this.db.run(sql);
     this.dirty = true;
     if (this.inTransactionDepth > 0) {
@@ -191,6 +194,7 @@ export class LocalDatabase {
   }
 
   transaction<T>(fn: () => T): T {
+    if (this === activeDb) assertWorkspaceWritable();
     const isNested = this.inTransactionDepth > 0;
     const spName = isNested ? `sp_${++this.savepointSeq}` : '';
     if (isNested) {
