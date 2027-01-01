@@ -60,9 +60,16 @@ afterEach(async () => {
 });
 
 const title = () => document.querySelector<HTMLInputElement>('input[placeholder^="输入笔记标题"]')!;
+const editor = () => document.querySelector('.ProseMirror')!;
+const click = (text: string) => act(async () => {
+  Array.from(document.querySelectorAll('button')).find(e => e.textContent?.includes(text))!.click();
+});
 const typeTitle = (value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title(), value);
   title().dispatchEvent(new Event('input', { bubbles: true }));
+});
+const titled = (key: string) => act(async () => {
+  document.querySelector<HTMLButtonElement>('button[title="' + key + '"]')!.click();
 });
 
 it('[R01] 保存失败时保留草稿，允许取消退出并再次编辑', async () => {
@@ -79,4 +86,42 @@ it('[R01] 保存失败时保留草稿，允许取消退出并再次编辑', asyn
   await typeTitle('second draft');
   await act(async () => { expect(await prepare()).toBe(true); });
   expect(save.mock.calls.at(-1)?.[0].title).toBe('second draft');
+});
+
+it('[R04] 删除失败后保留已经保存的新正文，后续编辑不能写回旧正文', async () => {
+  let disk = { ...notes[0] };
+  save.mockImplementation(async p => {
+    disk = { ...disk, ...p, contentHash: 'new-' + p.title };
+    return disk;
+  });
+  Object.assign(window.workbenchAPI, {
+    notes: { ...api.notes, remove: async () => { throw Error('locked'); } },
+  });
+  await act(async () => root.render(<NotesView />));
+  const el = editor();
+  await act(async () => {
+    el.innerHTML = '<p>new text</p>';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(r => setTimeout(r, 20));
+  });
+  await titled('删除笔记');
+  await click('确认删除');
+  expect(disk.content.trim()).toBe('new text');
+  expect.soft(editor().textContent).toBe('new text');
+  await typeTitle('edited title');
+  await click('DocB');
+  expect(disk.content.trim()).toBe('new text');
+});
+
+it('[R04] 采用冲突中的外部版本后不会继续发出原删除请求', async () => {
+  const remove = vi.fn(async () => {});
+  Object.assign(window.workbenchAPI, { notes: { ...api.notes, remove } });
+  save.mockResolvedValueOnce({ ...notes[0], conflict: true, diskNote: { ...notes[0], title: 'disk' } } as any);
+  await act(async () => root.render(<NotesView />));
+  await typeTitle('fresh');
+  await titled('删除笔记');
+  await click('确认删除');
+  await click('采用磁盘版本');
+  expect(title().value).toBe('disk');
+  expect(remove).not.toHaveBeenCalled();
 });

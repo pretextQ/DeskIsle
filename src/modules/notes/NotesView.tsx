@@ -255,6 +255,7 @@ export const NotesView: React.FC = () => {
   const [selectedTemplate, setSelectedTemplate] = useState<NoteTemplate>(NOTE_TEMPLATES[1]);
   const [newFolderModalOpen, setNewFolderModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [deleteConfirmNote, setDeleteConfirmNote] = useState<NoteDetail | null>(null);
   const [conflictState, setConflictState] = useState<NoteConflictState | null>(null);
   const [resolvingConflict, setResolvingConflict] = useState(false);
@@ -706,42 +707,34 @@ export const NotesView: React.FC = () => {
 
   const handleConfirmDeleteNote = async () => {
     const targetNote = deleteConfirmNote;
-    if (!targetNote || !(await beforeLeave())) return;
-    setDeleteConfirmNote(null);
-
-    const targetPath = targetNote.path;
-    const targetTitle = targetNote.title;
-    const prevBaseHash = baseHashRef.current;
-
-    deletedPathsRef.current.add(targetPath);
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (pendingSaveRef.current?.path === targetPath) {
-      pendingSaveRef.current = null;
-    }
-    activeNotePathRef.current = null;
-    setActiveNote(null);
-    setConflictState(null);
-
+    if (!targetNote || deleting) return;
+    const seq = ++openSeqRef.current;
+    setDeleting(true);
     try {
-      await window.workbenchAPI.notes.remove(targetPath);
-      pushToast(`已删除「${targetTitle}」`, 'info');
-      const next = await loadList();
-      if (next.length > 0) void openNote(next[0].path);
-      bumpNotes();
+      // Never resume a destructive action after resolving an external conflict.
+      if (!(await flushPendingSave()) || seq !== openSeqRef.current ||
+          activeNotePathRef.current !== targetNote.path) return;
+      await window.workbenchAPI.notes.remove(targetNote.path);
+      deletedPathsRef.current.add(targetNote.path);
+      if (activeNotePathRef.current === targetNote.path) {
+        activeNotePathRef.current = null;
+        setActiveNote(null);
+      }
     } catch (err) {
-      deletedPathsRef.current.delete(targetPath);
-      activeNotePathRef.current = targetNote.path;
-      activeNotePinnedRef.current = targetNote.pinned;
-      baseHashRef.current = prevBaseHash;
-      setActiveNote(targetNote);
-      setDraftTitle(targetNote.title);
-      setDraftTags(targetNote.tags.join(', '));
-      setDraftContent(targetNote.content);
-      setEditorReloadSeq((s) => s + 1);
-      pushToast(`删除失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+      // The editor, draft and base hash still refer to the same successful save.
+      pushToast('删除失败：' + String(err), 'error');
+      return;
+    } finally {
+      setDeleting(false);
+      setDeleteConfirmNote(null);
+    }
+    pushToast('已删除「' + targetNote.title + '」', 'info');
+    bumpNotes();
+    try {
+      const next = await loadList();
+      if (next.length && openSeqRef.current === seq) void openNote(next[0].path);
+    } catch {
+      pushToast('笔记已删除，列表刷新失败', 'error');
     }
   };
 
@@ -1111,7 +1104,7 @@ export const NotesView: React.FC = () => {
         open={Boolean(deleteConfirmNote)}
         title="删除笔记"
         maxWidthClass="max-w-sm"
-        onClose={() => setDeleteConfirmNote(null)}
+        onClose={() => { if (!deleting) setDeleteConfirmNote(null); }}
       >
         {deleteConfirmNote && (
           <div className="space-y-4">
@@ -1119,6 +1112,7 @@ export const NotesView: React.FC = () => {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={deleting}
                 onClick={() => setDeleteConfirmNote(null)}
                 className="wb-btn-outline text-xs py-1.5"
               >
@@ -1126,6 +1120,7 @@ export const NotesView: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={deleting}
                 onClick={handleConfirmDeleteNote}
                 className="wb-btn bg-danger text-white hover:opacity-90 text-xs py-1.5"
               >
