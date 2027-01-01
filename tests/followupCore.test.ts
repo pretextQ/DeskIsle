@@ -42,6 +42,19 @@ const noteFile = () => path.join(notes(), 'live.md');
 const inputZip = () => path.join(root, 'input.zip');
 const archive = (file: string) => JSZip.loadAsync(fs.readFileSync(file));
 
+it('[R02] 恢复前应保全工作区内的历史备份', async () => {
+  await exportWorkspaceZip(ws, inputZip());
+  fs.writeFileSync(noteFile(), 'only copy');
+  const oldZip = path.join(ws, 'assets', 'saved.zip');
+  await exportWorkspaceZip(ws, oldZip);
+  fs.unlinkSync(noteFile());
+  expect((await archive(oldZip)).file('notes/live.md')).toBeTruthy();
+  const restored = await restoreWorkspaceZip(ws, inputZip());
+  const pre = await archive(restored.preBackupPath!);
+  const recovered = await JSZip.loadAsync(await pre.file('assets/saved.zip')!.async('nodebuffer'));
+  expect(await recovered.file('notes/live.md')!.async('string')).toBe('only copy');
+});
+
 it('[R03] 开始压缩后确认保存的笔记应可找回，或者保存明确失败', async () => {
   await exportWorkspaceZip(ws, inputZip());
   const generate = JSZip.prototype.generateAsync;

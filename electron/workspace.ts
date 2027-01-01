@@ -274,7 +274,8 @@ export function initializeWorkspaceData(workspacePath: string, db = getDb()): vo
 
 export async function exportWorkspaceZip(
   workspacePath: string,
-  targetZipPath: string
+  targetZipPath: string,
+  purpose: 'export' | 'safety' = 'export'
 ): Promise<{ fileCount: number; sizeBytes: number }> {
   getDb().persistNow();
   const zip = new JSZip();
@@ -295,7 +296,7 @@ export async function exportWorkspaceZip(
       } else {
         const contents = fs.readFileSync(full);
         // Keep ordinary ZIP attachments but avoid nesting an earlier workspace export.
-        if (/\.zip$/i.test(entry.name) && contents.subarray(-BACKUP_COMMENT.length).toString() === BACKUP_COMMENT) continue;
+        if (purpose === 'export' && /\.zip$/i.test(entry.name) && contents.subarray(-BACKUP_COMMENT.length).toString() === BACKUP_COMMENT) continue;
         zip.file(zipPath, contents);
         fileCount++;
       }
@@ -558,7 +559,7 @@ export async function restoreWorkspaceZip(
       }
 
       unlock = await lockWorkspace();
-      await exportWorkspaceZip(workspacePath, preBackupPath);
+      await exportWorkspaceZip(workspacePath, preBackupPath, 'safety');
       const rollbackDir = makeRestoreTempDir(workspacePath, 'rollback');
       const moves: Array<{ from: string; to: string }> = [];
       const move = (from: string, to: string) => {
