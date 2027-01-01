@@ -9,6 +9,7 @@ import { MindMapView } from '../src/modules/mindmap/MindMapView';
 import { FlowchartView } from '../src/modules/flowchart/FlowchartView';
 import { useAppStore } from '../src/store/useAppStore';
 import { usePomodoroStore } from '../src/store/usePomodoroStore';
+import { useFocusMusicStore } from '../src/store/useFocusMusicStore';
 
 const timer = usePomodoroStore.getState;
 const app = useAppStore.getState;
@@ -253,4 +254,28 @@ it('[R14] 初始化响应滞后时也要保留手动勿扰', async () => {
   timer().reset();
   await new Promise(resolve => setTimeout(resolve, 100));
   expect(setDnd).not.toHaveBeenCalledWith(false);
+});
+
+it('[R15] 声音目录短暂不可读后恢复之前选择的曲目', async () => {
+  Object.assign(window.workbenchAPI, {
+    wallpapers: { ...api.wallpapers, listSounds: async () => { throw Error('drive offline'); } },
+  });
+  await app().init();
+  Object.assign(window.workbenchAPI, { wallpapers: api.wallpapers });
+  await app().refreshMediaAssets();
+  expect(app().customSounds).toHaveLength(1);
+  expect(useFocusMusicStore.getState().currentTrackId).toBe(config.focusScreen.musicTrackId);
+});
+
+it('[R15] 目录恢复时保留用户期间手动选中的默认曲目', async () => {
+  vi.stubGlobal('Audio', undefined);
+  Object.assign(window.workbenchAPI, {
+    wallpapers: { ...api.wallpapers, listSounds: async () => { throw Error('drive offline'); } },
+  });
+  await app().init();
+  const selected = useFocusMusicStore.getState().currentTrackId;
+  useFocusMusicStore.getState().selectTrack(selected, false);
+  Object.assign(window.workbenchAPI, { wallpapers: api.wallpapers });
+  await app().refreshMediaAssets();
+  expect(useFocusMusicStore.getState().currentTrackId).toBe(selected);
 });

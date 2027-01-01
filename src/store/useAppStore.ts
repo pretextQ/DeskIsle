@@ -172,7 +172,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const [plugins, isMax, sounds] = await Promise.all([
         window.workbenchAPI.plugins.list(),
         window.workbenchAPI.system.windowIsMaximized?.() ?? Promise.resolve(false),
-        window.workbenchAPI.wallpapers.listSounds().catch(() => []),
+        window.workbenchAPI.wallpapers.listSounds().catch(() => null),
       ]);
       for (const unsub of ipcUnsubs) {
         try {
@@ -265,10 +265,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         effectiveTheme: effective,
         windowMaximized: Boolean(isMax),
         plugins,
-        customSounds: sounds,
+        customSounds: sounds ?? [],
         initialized: true,
       });
-      useFocusMusicStore.getState().hydrateFromConfig(cfg.focusScreen);
+      useFocusMusicStore.getState().hydrateFromConfig(cfg.focusScreen, sounds === null);
       const initialDnd = ++dndRevision;
       const initialImmersive = ++immersiveRevision;
       const initialMedia = ++mediaRevision;
@@ -437,6 +437,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (revision !== mediaRevision) return true;
     set(s => ({ customWallpapers: wps ?? s.customWallpapers, customSounds: snds ?? s.customSounds }));
     const music = useFocusMusicStore.getState();
+    if (snds) music.restorePendingTrack();
     if (snds && music.currentTrackId.startsWith('custom:') && !snds.some(s => s.id === music.currentTrackId)) {
       music.handleLocalTrackRemoved(music.currentTrackId);
     }
