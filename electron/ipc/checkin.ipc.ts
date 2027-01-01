@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron';
+import { dailyFocus } from '../db/focusTotals';
 import { getDb, type LocalDatabase } from '../db/database';
 
 function formatDate(d: Date): string {
@@ -39,12 +40,7 @@ export function computeCheckinSummary(db: LocalDatabase, today = formatDate(new 
   for (const r of allRows) byDate.set(r.date, r);
 
   // Pull live focus minutes & completed todos per day to enrich heatmap
-  const focusRows = db.all<{ date: string; mins: number }>(
-    `SELECT date, CAST(ROUND(SUM(duration_seconds) / 60.0) AS INTEGER) AS mins
-     FROM pomodoro_sessions WHERE mode IN ('focus', 'stopwatch') GROUP BY date`
-  );
-  const focusByDate = new Map<string, number>();
-  for (const r of focusRows) focusByDate.set(r.date, Number(r.mins || 0));
+  const focusByDate = new Map(dailyFocus(db, '', today).map(row => [row.date, row.minutes]));
 
   const doneRows = db.all<{ completed_at: string }>(
     `SELECT completed_at FROM todos WHERE status = 'done' AND completed_at IS NOT NULL`
@@ -133,11 +129,7 @@ export function performCheckIn(
   const note = payload.note ?? '';
   const now = new Date().toISOString();
 
-  const focusRow = db.get<{ mins: number }>(
-    `SELECT CAST(ROUND(COALESCE(SUM(duration_seconds), 0) / 60.0) AS INTEGER) AS mins
-     FROM pomodoro_sessions WHERE mode IN ('focus', 'stopwatch') AND date = ?`,
-    [date]
-  );
+  const focusMinutes = dailyFocus(db, date, date)[0]?.minutes ?? 0;
   const doneRows = db.all<{ completed_at: string }>(
     `SELECT completed_at FROM todos WHERE status = 'done' AND completed_at IS NOT NULL`
   );
@@ -147,8 +139,6 @@ export function performCheckIn(
       completedTodos++;
     }
   }
-
-  const focusMinutes = Number(focusRow?.mins || 0);
 
   const existing = db.get<CheckinRow>('SELECT * FROM checkins WHERE date = ?', [date]);
   if (existing) {

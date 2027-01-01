@@ -8,6 +8,8 @@ import { ensureWorkspaceDirs, reindexWorkspace, exportWorkspaceZip, restoreWorks
 import { registerTodoIpc } from '../electron/ipc/todo.ipc';
 import { trackWorkspaceWrite } from '../electron/workspaceAccess';
 import { clearConfigCache } from '../electron/config';
+import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
+import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
 import { registerPluginsIpc } from '../electron/ipc/plugins.ipc';
 import { readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 
@@ -190,6 +192,68 @@ it('[R07] 外部 YAML 损坏时仍能独立保留冲突副本', () => {
   expect(copy).toMatchObject({ metadataWarning: expect.stringContaining('自定义字段') });
   expect(() => saveNoteWithConflictCheck(notes(), { ...payload, forceOverwrite: true })).toThrow(/YAML/);
   expect(fs.readFileSync(noteFile(), 'utf8')).toBe(broken);
+});
+
+function createSession(minutes = 0, poms = 0) {
+  registerTodoIpc();
+  registerPomodoroIpc();
+  const todo = handlers['todo:create'](null, { title: 'study', actual_minutes: minutes, actual_pomodoros: poms });
+  const now = new Date().toISOString();
+  const session = handlers['pomodoro:recordSession'](null, {
+    todo_id: todo.id, mode: 'focus', duration_seconds: 1500, started_at: now, ended_at: now, completed: true,
+  });
+  return { todo, session };
+}
+
+it('[R08a] 无原始会话的待办应保留以前累计的时长和次数', () => {
+  const { todo, session } = createSession(90, 3);
+  expect(todo).toMatchObject({ actual_minutes: 90, actual_pomodoros: 3 });
+  expect.soft(handlers['todo:list'](null)[0]).toMatchObject({ actual_minutes: 115, actual_pomodoros: 4 });
+  handlers['pomodoro:deleteSession'](null, session.id);
+  expect(handlers['todo:list'](null)[0]).toMatchObject({ actual_minutes: 90, actual_pomodoros: 3 });
+});
+
+it('[R08b] 无原始会话的签到不应被一次短计时覆盖', () => {
+  registerCheckinIpc();
+  registerPomodoroIpc();
+  handlers['checkin:checkIn'](null, { mood: 'good' });
+  const now = new Date().toISOString();
+  getDb().run('UPDATE checkins SET focus_minutes=90', [], true);
+  const read = () => handlers['checkin:getSummary']().todayRecord.focus_minutes;
+  expect(read()).toBe(90);
+  const session = handlers['pomodoro:recordSession'](null, {
+    todo_id: null, mode: 'stopwatch', duration_seconds: 60, started_at: now, ended_at: now, completed: true,
+  });
+  expect.soft(read()).toBe(91);
+  handlers['checkin:checkIn'](null, { mood: 'happy' });
+  expect(handlers['pomodoro:getStats']()).toMatchObject({ todayMinutes: 91, totalMinutes: 91 });
+  expect(read()).toBe(91);
+  handlers['pomodoro:deleteSession'](null, session.id);
+  expect(read()).toBe(90);
+});
+
+it('[R08] 历史基数与跨会话累计取整互不干扰', () => {
+  registerCheckinIpc();
+  registerTodoIpc();
+  registerPomodoroIpc();
+  const todo = handlers['todo:create'](null, { title: '阅读', actual_minutes: 17, actual_pomodoros: 1 });
+  handlers['checkin:checkIn'](null, { mood: 'good' });
+  getDb().run('UPDATE checkins SET focus_minutes=17', [], true);
+  const now = new Date().toISOString();
+  const record = () => handlers['pomodoro:recordSession'](null, {
+    todo_id: todo.id, mode: 'stopwatch', duration_seconds: 31, started_at: now, ended_at: now, completed: true,
+  });
+  const check = (minutes: number) => {
+    expect(handlers['todo:list'](null)[0]).toMatchObject({ actual_minutes: minutes, actual_pomodoros: 1 });
+    expect(handlers['checkin:getSummary']().todayRecord.focus_minutes).toBe(minutes);
+    expect(handlers['pomodoro:getStats']().todayMinutes).toBe(minutes);
+  };
+  const a = record(), b = record();
+  check(18);
+  handlers['pomodoro:deleteSession'](null, a.id);
+  check(18);
+  handlers['pomodoro:deleteSession'](null, b.id);
+  check(17);
 });
 
 it('[R17] 保留旧版可读的数字标签前导零', () => {

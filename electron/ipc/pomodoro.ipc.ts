@@ -1,25 +1,12 @@
 import { ipcMain } from 'electron';
-import { getDb, type LocalDatabase } from '../db/database';
+import { getDb } from '../db/database';
+import { changeFocusSession, dailyFocus } from '../db/focusTotals';
 
 function formatDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
-}
-
-function refreshMinutes(db: LocalDatabase, date: string, todoId: number | null) {
-  if (todoId) {
-    db.run(`UPDATE todos SET (actual_pomodoros, actual_minutes) = (
-        SELECT COUNT(CASE WHEN mode = 'focus' AND completed = 1 THEN 1 END),
-               CAST(ROUND(COALESCE(SUM(duration_seconds), 0) / 60.0) AS INTEGER)
-        FROM pomodoro_sessions WHERE todo_id = ? AND mode IN ('focus', 'stopwatch')
-      ), updated_at = ? WHERE id = ?`, [todoId, new Date().toISOString(), todoId]);
-  }
-  db.run(`UPDATE checkins SET focus_minutes = (
-      SELECT CAST(ROUND(COALESCE(SUM(duration_seconds), 0) / 60.0) AS INTEGER)
-      FROM pomodoro_sessions WHERE date = ? AND mode IN ('focus', 'stopwatch')
-    ) WHERE date = ?`, [date, date]);
 }
 
 export function registerPomodoroIpc(): void {
@@ -56,7 +43,7 @@ export function registerPomodoroIpc(): void {
 
       const res = db.transaction(() => {
         const mode = payload.mode || 'focus';
-        const result = db.run(
+        const insert = () => db.run(
           `INSERT INTO pomodoro_sessions
            (todo_id, topic, mode, duration_seconds, started_at, ended_at, date, completed)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -72,8 +59,9 @@ export function registerPomodoroIpc(): void {
           ],
           true
         );
-        if (mode === 'focus' || mode === 'stopwatch') refreshMinutes(db, date, validTodoId);
-        return result;
+        return mode === 'focus' || mode === 'stopwatch'
+          ? changeFocusSession(db, date, validTodoId, insert)
+          : insert();
       });
 
       return db.get(
@@ -114,10 +102,11 @@ export function registerPomodoroIpc(): void {
       ]);
       if (!session) return;
 
-      db.run('DELETE FROM pomodoro_sessions WHERE id = ?', [id]);
-
+      const remove = () => db.run('DELETE FROM pomodoro_sessions WHERE id = ?', [id]);
       if (session.mode === 'focus' || session.mode === 'stopwatch') {
-        refreshMinutes(db, session.date, session.todo_id);
+        changeFocusSession(db, session.date, session.todo_id, remove);
+      } else {
+        remove();
       }
     });
   });
@@ -126,16 +115,9 @@ export function registerPomodoroIpc(): void {
     const db = getDb();
     const today = formatDate(new Date());
 
-    const todayRow = db.get<{ cnt: number; secs: number }>(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_seconds), 0) AS secs
-       FROM pomodoro_sessions WHERE date = ? AND mode IN ('focus', 'stopwatch')`,
-      [today]
-    );
-
-    const totalRow = db.get<{ secs: number }>(
-      `SELECT COALESCE(SUM(duration_seconds), 0) AS secs
-       FROM pomodoro_sessions WHERE mode IN ('focus', 'stopwatch')`
-    );
+    const days = dailyFocus(db);
+    const byDate = new Map(days.map(day => [day.date, day]));
+    const totalSeconds = days.reduce((total, day) => total + day.seconds, 0);
 
     const dailyChart = [];
     let weekMinutes = 0;
@@ -143,18 +125,14 @@ export function registerPomodoroIpc(): void {
       const dt = new Date();
       dt.setDate(dt.getDate() - i);
       const dStr = formatDate(dt);
-      const row = db.get<{ cnt: number; secs: number }>(
-        `SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_seconds), 0) AS secs
-         FROM pomodoro_sessions WHERE date = ? AND mode IN ('focus', 'stopwatch')`,
-        [dStr]
-      );
-      const minutes = Math.round(Number(row?.secs || 0) / 60);
+      const row = byDate.get(dStr);
+      const minutes = row?.minutes ?? 0;
       weekMinutes += minutes;
       dailyChart.push({
         date: dStr,
         label: dStr.slice(5),
         minutes,
-        count: Number(row?.cnt || 0),
+        count: row?.count ?? 0,
       });
     }
 
@@ -168,10 +146,10 @@ export function registerPomodoroIpc(): void {
     );
 
     return {
-      todayCount: Number(todayRow?.cnt || 0),
-      todayMinutes: Math.round(Number(todayRow?.secs || 0) / 60),
+      todayCount: byDate.get(today)?.count ?? 0,
+      todayMinutes: byDate.get(today)?.minutes ?? 0,
       weekMinutes,
-      totalMinutes: Math.round(Number(totalRow?.secs || 0) / 60),
+      totalMinutes: Math.round(totalSeconds / 60),
       sessionsToday,
       dailyChart,
     };

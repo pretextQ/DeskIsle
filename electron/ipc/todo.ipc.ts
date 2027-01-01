@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ipcMain } from 'electron';
+import { dailyFocus } from '../db/focusTotals';
 import { getDb, type LocalDatabase } from '../db/database';
 
 function formatDate(d: Date): string {
@@ -905,18 +906,7 @@ export function computeTodoStats(db: LocalDatabase, days = 14, todayOverride?: s
 
   // Daily trend (single GROUP BY query eliminates N+1 per day)
   const startDay = addDays(today, -(days - 1));
-  const focusRows = db.all<{ date: string; secs: number }>(
-    `SELECT date, COALESCE(SUM(duration_seconds), 0) AS secs
-     FROM pomodoro_sessions
-     WHERE date >= ? AND date <= ? AND mode IN ('focus', 'stopwatch')
-     GROUP BY date`,
-    [startDay, today]
-  );
-  const focusSecsByDay = new Map<string, number>();
-  for (const r of focusRows) {
-    focusSecsByDay.set(r.date, Number(r.secs || 0));
-  }
-
+  const focusMinutesByDay = new Map(dailyFocus(db, startDay, today).map(row => [row.date, row.minutes]));
   const dailyTrend = [];
   for (let i = days - 1; i >= 0; i--) {
     const dStr = addDays(today, -i);
@@ -927,7 +917,7 @@ export function computeTodoStats(db: LocalDatabase, days = 14, todayOverride?: s
       label: dStr.slice(5),
       created,
       completed,
-      focusMinutes: Math.round((focusSecsByDay.get(dStr) || 0) / 60),
+      focusMinutes: focusMinutesByDay.get(dStr) ?? 0,
     });
   }
 
