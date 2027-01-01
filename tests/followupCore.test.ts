@@ -5,7 +5,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { initDatabase, closeDatabase, getDb } from '../electron/db/database';
 import { ensureWorkspaceDirs, reindexWorkspace, exportWorkspaceZip, restoreWorkspaceZip } from '../electron/workspace';
-import { registerTodoIpc } from '../electron/ipc/todo.ipc';
+import { createGoal, getGoalById, spawnDailyTodoFromGoal, updateGoal, updateTodo, registerTodoIpc } from '../electron/ipc/todo.ipc';
 import { trackWorkspaceWrite } from '../electron/workspaceAccess';
 import { clearConfigCache } from '../electron/config';
 import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
@@ -254,6 +254,31 @@ it('[R08] 历史基数与跨会话累计取整互不干扰', () => {
   check(18);
   handlers['pomodoro:deleteSession'](null, b.id);
   check(17);
+});
+
+it('[R09] 计数计划改成百分比后撤回待办仍保留原比例', () => {
+  const db = getDb();
+  const goal = createGoal(db, { title: 'Items', step: 20, current_value: 20, target_value: 200 });
+  const t = spawnDailyTodoFromGoal(db, goal.id);
+  updateTodo(db, t.id, { status: 'done' });
+  expect(updateGoal(db, goal.id, { progress_mode: 'percent' }).current_value).toBe(20);
+  updateTodo(db, t.id, { status: 'todo' });
+  expect(getGoalById(db, goal.id).current_value).toBe(10);
+});
+
+it('[R09] 换算多个待办时累计取整，撤回后保留手动进度', () => {
+  const db = getDb();
+  const goal = createGoal(db, { title: 'Tasks', step: 1, daily_target: 1, current_value: 1, target_value: 6 });
+  const first = spawnDailyTodoFromGoal(db, goal.id);
+  const second = spawnDailyTodoFromGoal(db, goal.id);
+  for (const todo of [first, second]) updateTodo(db, todo.id, { status: 'done' });
+  expect(updateGoal(db, goal.id, { progress_mode: 'percent' })).toMatchObject({
+    current_value: 50, step: 17, daily_target: 17, today_delta: 33,
+  });
+  for (const todo of [first, second]) {
+    expect(updateTodo(db, todo.id, { status: 'todo' }).goal_increment).toBe(17);
+  }
+  expect(getGoalById(db, goal.id)).toMatchObject({ current_value: 17, today_delta: 0 });
 });
 
 it('[R17] 保留旧版可读的数字标签前导零', () => {

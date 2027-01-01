@@ -359,23 +359,15 @@ export function updateGoal(
     patch.target_value !== undefined
       ? clampInt(patch.target_value, 1, 1_000_000, existing.target_value)
       : existing.target_value;
-  if (patch.progress_mode === 'percent' && patch.target_value === undefined) {
-    nextTarget = 100;
-  }
-
-  let nextCurrent =
-    patch.current_value !== undefined
-      ? clampInt(patch.current_value, 0, nextTarget, existing.current_value)
-      : Math.min(existing.current_value, nextTarget);
-
-  if (
-    patch.progress_mode !== undefined &&
-    patch.progress_mode !== existing.progress_mode &&
-    patch.current_value === undefined &&
-    nextProgressMode === 'percent'
-  ) {
-    nextCurrent = Math.min(100, Math.round((existing.current_value / Math.max(1, existing.target_value)) * 100));
-  }
+  if (nextProgressMode === 'percent') nextTarget = 100;
+  const converting = nextProgressMode !== existing.progress_mode;
+  const scale = (value: number) => converting
+    ? Math.round(value * nextTarget / Math.max(1, existing.target_value))
+    : value;
+  const convertedCurrent = scale(existing.current_value);
+  let nextCurrent = patch.current_value !== undefined
+    ? clampInt(patch.current_value, 0, nextTarget, convertedCurrent)
+    : Math.min(convertedCurrent, nextTarget);
 
   const nextUnit =
     nextProgressMode === 'percent'
@@ -385,10 +377,12 @@ export function updateGoal(
         : existing.unit === '%'
           ? '题'
           : existing.unit;
-  const nextStep =
-    patch.step !== undefined ? clampInt(patch.step, 1, nextTarget, existing.step) : Math.min(existing.step, nextTarget);
-  const nextDailyTarget =
-    patch.daily_target !== undefined ? clampInt(patch.daily_target, 0, nextTarget, existing.daily_target) : existing.daily_target;
+  const nextStep = patch.step !== undefined
+    ? clampInt(patch.step, 1, nextTarget, existing.step)
+    : Math.max(1, Math.min(scale(existing.step), nextTarget));
+  const nextDailyTarget = patch.daily_target !== undefined
+    ? clampInt(patch.daily_target, 0, nextTarget, existing.daily_target)
+    : existing.daily_target ? Math.max(1, scale(existing.daily_target)) : 0;
   const nextDeadline =
     patch.deadline !== undefined
       ? patch.deadline && /^\d{4}-\d{2}-\d{2}$/.test(patch.deadline)
@@ -436,58 +430,87 @@ export function updateGoal(
     }
   }
 
-  const delta = nextCurrent - existing.current_value;
+  const delta = nextCurrent - convertedCurrent;
+  db.transaction(() => {
+    if (converting) {
+      // 以累计进度的差值分配舍入误差，防止多次撤回后扣掉手动进度。
+      let remaining = existing.current_value;
+      const linked = db.all<Pick<RawTodoRow, 'id' | 'goal_increment' | 'goal_credited' | 'title'>>(
+        'SELECT id, goal_increment, goal_credited, title FROM todos WHERE goal_id = ? ORDER BY completed_at DESC, id DESC', [id]
+      );
+      for (const todo of linked) {
+        const before = Math.max(0, remaining - todo.goal_credited);
+        const credit = scale(remaining) - scale(before);
+        remaining = before;
+        const increment = Math.max(1, scale(todo.goal_increment));
+        const title = todo.title === goalTodoTitle(existing.title, existing.unit, todo.goal_increment)
+          ? goalTodoTitle(nextTitle, nextUnit, increment) : todo.title;
+        db.run('UPDATE todos SET goal_increment = ?, goal_credited = ?, title = ? WHERE id = ?',
+          [increment, credit, title, todo.id]);
+      }
 
-  db.run(
-    `UPDATE todo_goals SET
-      title = ?,
-      category = ?,
-      notes = ?,
-      duration_text = ?,
-      progress_mode = ?,
-      current_value = ?,
-      target_value = ?,
-      unit = ?,
-      step = ?,
-      daily_target = ?,
-      deadline = ?,
-      pinned = ?,
-      auto_daily = ?,
-      status = ?,
-      sort_order = ?,
-      completed_at = ?,
-      updated_at = ?
-     WHERE id = ?`,
-    [
-      nextTitle,
-      nextCategory,
-      nextNotes,
-      nextDurationText,
-      nextProgressMode,
-      nextCurrent,
-      nextTarget,
-      nextUnit,
-      nextStep,
-      nextDailyTarget,
-      nextDeadline,
-      nextPinned,
-      nextAutoDaily,
-      nextStatus,
-      nextSortOrder,
-      completedAt,
-      now,
-      id,
-    ],
-    true
-  );
+      remaining = existing.current_value;
+      const logs = db.all<{ id: number; delta: number }>(
+        'SELECT id, delta FROM todo_goal_logs WHERE goal_id = ? ORDER BY id DESC', [id]
+      );
+      for (const log of logs) {
+        const before = remaining - log.delta;
+        db.run('UPDATE todo_goal_logs SET delta = ? WHERE id = ?', [scale(remaining) - scale(before), log.id]);
+        remaining = before;
+      }
+    }
 
-  if ((patch.current_value !== undefined || patch.status !== undefined) && delta !== 0) {
     db.run(
-      'INSERT INTO todo_goal_logs (goal_id, date, delta, note, created_at) VALUES (?, ?, ?, ?, ?)',
-      [id, today, delta, '手动调整进度', now],
+      `UPDATE todo_goals SET
+        title = ?,
+        category = ?,
+        notes = ?,
+        duration_text = ?,
+        progress_mode = ?,
+        current_value = ?,
+        target_value = ?,
+        unit = ?,
+        step = ?,
+        daily_target = ?,
+        deadline = ?,
+        pinned = ?,
+        auto_daily = ?,
+        status = ?,
+        sort_order = ?,
+        completed_at = ?,
+        updated_at = ?
+       WHERE id = ?`,
+      [
+        nextTitle,
+        nextCategory,
+        nextNotes,
+        nextDurationText,
+        nextProgressMode,
+        nextCurrent,
+        nextTarget,
+        nextUnit,
+        nextStep,
+        nextDailyTarget,
+        nextDeadline,
+        nextPinned,
+        nextAutoDaily,
+        nextStatus,
+        nextSortOrder,
+        completedAt,
+        now,
+        id,
+      ],
       true
     );
-  }
+
+    if ((patch.current_value !== undefined || patch.status !== undefined) && delta !== 0) {
+      db.run(
+        'INSERT INTO todo_goal_logs (goal_id, date, delta, note, created_at) VALUES (?, ?, ?, ?, ?)',
+        [id, today, delta, '手动调整进度', now],
+        true
+      );
+    }
+  });
 
   return getGoalById(db, id, todayOverride);
 }
@@ -627,23 +650,24 @@ export function getTodoById(db: LocalDatabase, id: number) {
   return hydrateTodo(db, row);
 }
 
+function goalTodoTitle(title: string, unit: string, increment: number) {
+  return `${title}（+${increment}${unit === '%' ? '%' : ' ' + unit}）`.slice(0, 200);
+}
+
 export function spawnDailyTodoFromGoal(db: LocalDatabase, goalId: number, todayOverride?: string) {
   const goal = getGoalById(db, goalId, todayOverride);
   const inc = goal.daily_target > 0 ? goal.daily_target : goal.step;
   const today = todayOverride || formatDate(new Date());
   const now = new Date().toISOString();
   const minOrder = db.get<{ m: number }>('SELECT COALESCE(MIN(sort_order), 0) AS m FROM todos');
-  const title =
-    goal.progress_mode === 'percent'
-      ? `${goal.title}（+${inc}%）`
-      : `${goal.title}（+${inc} ${goal.unit}）`;
+  const title = goalTodoTitle(goal.title, goal.unit, inc);
 
   const res = db.run(
     `INSERT INTO todos
      (title, description, category, tags_json, priority, due_date, status, estimated_pomodoros, linked_note_path, goal_id, goal_increment, sort_order, created_at, updated_at)
      VALUES (?, '', ?, '[]', 'medium', ?, 'todo', 1, NULL, ?, ?, ?, ?, ?)`,
     [
-      title.slice(0, 200),
+      title,
       goal.category || '学习',
       today,
       goal.id,
