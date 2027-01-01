@@ -73,7 +73,7 @@ interface AppState {
     enabled: boolean,
     options?: { auto?: boolean; silent?: boolean }
   ) => Promise<DndStatus>;
-  refreshMediaAssets: () => Promise<void>;
+  refreshMediaAssets: () => Promise<boolean>;
   refreshPlugins: () => Promise<void>;
   toggleBuiltinModule: (id: BuiltinToggleableModuleId, enabled: boolean) => Promise<void>;
   moveBuiltinModule: (id: BuiltinToggleableModuleId, direction: 'up' | 'down') => Promise<void>;
@@ -131,6 +131,7 @@ function applyThemeToDom(effective: 'light' | 'dark', accent: AccentPreset = 'sk
 let dashboardToggleQueue: Promise<void> = Promise.resolve();
 
 // IPC 可能晚于计时结束返回。串行执行，自动关闭只释放自动开启的勿扰。
+let mediaRevision = 0;
 let dndQueue: Promise<unknown> = Promise.resolve();
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -259,6 +260,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         initialized: true,
       });
       useFocusMusicStore.getState().hydrateFromConfig(cfg.focusScreen);
+      const initialMedia = ++mediaRevision;
 
       // Hydrate secondary runtime state in background so initial splash screen unblocks immediately
       Promise.all([
@@ -272,7 +274,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           floatingTimerOpen: Boolean(floatOpen),
           focusScreenOpen: Boolean(focusOpen),
           isImmersive: Boolean(focusOpen),
-          customWallpapers: wps || [],
+          customWallpapers: initialMedia === mediaRevision ? wps : s.customWallpapers,
           dndStatus: dnd || s.dndStatus,
           updateState: updState ?? s.updateState,
         }));
@@ -411,15 +413,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshMediaAssets: async () => {
+    const revision = ++mediaRevision;
     const [wps, snds] = await Promise.all([
       window.workbenchAPI.wallpapers.list().catch(() => null),
       window.workbenchAPI.wallpapers.listSounds().catch(() => null),
     ]);
-    set({ customWallpapers: wps ?? [], customSounds: snds ?? [] });
+    if (revision !== mediaRevision) return true;
+    set(s => ({ customWallpapers: wps ?? s.customWallpapers, customSounds: snds ?? s.customSounds }));
     const music = useFocusMusicStore.getState();
     if (snds && music.currentTrackId.startsWith('custom:') && !snds.some(s => s.id === music.currentTrackId)) {
       music.handleLocalTrackRemoved(music.currentTrackId);
     }
+    return wps !== null && snds !== null;
   },
 
   refreshPlugins: async () => {

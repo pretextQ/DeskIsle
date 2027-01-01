@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { SettingsView } from '../src/modules/settings/SettingsView';
+import { useDataStore } from '../src/store/useDataStore';
 import { NotesView } from '../src/modules/notes/NotesView';
 import { MindMapView } from '../src/modules/mindmap/MindMapView';
 import { FlowchartView } from '../src/modules/flowchart/FlowchartView';
@@ -166,4 +168,34 @@ it.each(['mindmap', 'flowchart'] as const)('[R05] %s 删除失败后恢复待保
     expect(saved.get('a').nodes).toHaveLength(2);
     expect(saved.get('a').edges).toMatchObject([{ source: 'n1', target: 'n2' }]);
   }
+});
+
+it.each(['switch', 'restore'])('[R11] %s 成功后插件刷新失败不应误报数据操作失败', async mode => {
+  let live = 'workspace A';
+  const reload = vi.fn().mockRejectedValueOnce(Error('plugins busy')).mockResolvedValue([]);
+  const version = useDataStore.getState().version;
+  Object.assign(window.workbenchAPI, {
+    system: {
+      ...api.system,
+      getAppInfo: async () => ({ version: '1.4.0', isPortable: false, platform: 'win32', workspacePath: live }),
+      chooseWorkspaceDir: async () => 'workspace B',
+      updateConfig: async (patch: any) => { live = patch.workspacePath; return { ...config, ...patch }; },
+      restoreBackupZip: async () => { live = 'restored'; return { ok: true, restoredFiles: 6, preBackupPath: 'recovery/archive.zip' }; },
+    },
+    plugins: { list: reload },
+  });
+  await act(async () => root.render(<SettingsView />));
+  if (mode === 'switch') await click('更换数据目录');
+  else {
+    await click('从 ZIP 恢复');
+    await click('选择备份 ZIP 并恢复');
+  }
+  expect(live).not.toBe('workspace A');
+  expect.soft(app().toasts.map(t => t.text).join()).not.toMatch(/切换目录失败|恢复备份失败/);
+  expect(useDataStore.getState().version).toBeGreaterThan(version);
+  if (mode === 'restore') expect(document.body.textContent).toContain('recovery/archive.zip');
+  const retry = app().toasts.find(t => t.text.includes('插件刷新失败'))?.action;
+  expect(retry).toBeDefined();
+  await act(async () => { await retry!.onClick(); });
+  expect(reload).toHaveBeenCalledTimes(2);
 });

@@ -48,6 +48,7 @@ export const SettingsView: React.FC = () => {
     isPortable: boolean;
     platform: string;
   } | null>(null);
+  const [preBackupPath, setPreBackupPath] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [focusMinDraft, setFocusMinDraft] = useState(() => String(config?.pomodoro.focusMinutes ?? 25));
@@ -74,12 +75,30 @@ export const SettingsView: React.FC = () => {
 
   if (!config) return null;
 
+  const refreshWorkspaceModules = async (modules: Array<'插件' | '媒体'>) => {
+    const results = await Promise.allSettled(modules.map(async name =>
+      name === '插件' ? refreshPlugins() : refreshMediaAssets()
+    ));
+    const failed = modules.filter((_, i) => {
+      const result = results[i];
+      return result.status === 'rejected' || result.value === false;
+    });
+    if (failed.length) {
+      pushToast(failed.join('、') + '刷新失败，可单独重试', 'error', {
+        action: { label: '重试刷新', onClick: () => refreshWorkspaceModules(failed) },
+        durationMs: 10000,
+      });
+    }
+  };
+
   const syncWorkspaceRuntimeAfterSwitch = async () => {
     usePomodoroStore.getState().bindTodo(null, '');
     usePomodoroStore.getState().setTopic('自由专注');
     consumePendingNavigation();
-    await Promise.all([refreshPlugins(), refreshMediaAssets()]);
+    // 数据已切换，任何一个模块刷新失败都不能继续展示旧工作区的内容。
+    useAppStore.setState({ plugins: [], customWallpapers: [], customSounds: [] });
     bumpAll();
+    await refreshWorkspaceModules(['插件', '媒体']);
   };
 
   const handleChooseDir = async () => {
@@ -88,8 +107,9 @@ export const SettingsView: React.FC = () => {
     setBusy(true);
     try {
       await updateConfig({ workspacePath: dir });
-      await syncWorkspaceRuntimeAfterSwitch();
+      setPreBackupPath(undefined);
       pushToast(`已切换数据目录：${dir}`, 'success');
+      await syncWorkspaceRuntimeAfterSwitch();
     } catch (err) {
       pushToast(`切换目录失败：${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
@@ -125,11 +145,9 @@ export const SettingsView: React.FC = () => {
         return;
       }
       setRestoreModalOpen(false);
+      setPreBackupPath(res.preBackupPath);
+      pushToast(`已恢复 ${res.restoredFiles ?? 0} 个文件`, 'success');
       await syncWorkspaceRuntimeAfterSwitch();
-      pushToast(
-        `已恢复 ${res.restoredFiles ?? 0} 个文件，旧数据已自动备份`,
-        'success'
-      );
     } catch (err) {
       pushToast(`恢复备份失败：${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
@@ -191,6 +209,11 @@ export const SettingsView: React.FC = () => {
               <Archive className="w-3.5 h-3.5" /> 导出 ZIP 备份
             </button>
           </div>
+          {preBackupPath && (
+            <p className="text-xs text-txt-secondary break-all select-text">
+              恢复前的备份保存在 <span className="font-mono">{preBackupPath}</span>
+            </p>
+          )}
           <p className="text-xs text-txt-muted">
             备份与恢复仅包含工作区的数据库、笔记、导图、流程图、附件、插件、壁纸和声音目录。根目录的其他文件不会打包或替换。
           </p>
