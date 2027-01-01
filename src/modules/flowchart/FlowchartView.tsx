@@ -72,6 +72,7 @@ export const FlowchartView: React.FC = () => {
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [undoStack, setUndoStack] = useState<Array<{ nodes: Node[]; edges: Edge[] }>>([]);
   const [redoStack, setRedoStack] = useState<Array<{ nodes: Node[]; edges: Edge[] }>>([]);
@@ -402,32 +403,41 @@ export const FlowchartView: React.FC = () => {
   };
 
   const handleDeleteDoc = async () => {
-    if (!doc) return;
-    const targetDoc = doc;
-    const targetId = targetDoc.id;
-    setDeleteConfirmOpen(false);
-    deletedIdsRef.current.add(targetId);
-    pendingSaveDocRef.current = null;
-    isDirtyRef.current = false;
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    loadedDocIdRef.current = null;
-    docRef.current = null;
-    setDoc(null);
+    if (!doc || deleting) return;
+    const targetId = doc.id;
+    const pending = pendingSaveDocRef.current;
+    setDeleting(true);
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
     try {
+      if (pending?.id === targetId) {
+        await window.workbenchAPI.diagrams.saveFlowchart(pending);
+        if (pendingSaveDocRef.current !== pending) return;
+        pendingSaveDocRef.current = null;
+        isDirtyRef.current = false;
+      }
+      if (loadedDocIdRef.current !== targetId) return;
       await window.workbenchAPI.diagrams.remove('flowchart', targetId);
-      pushToast('已删除流程图', 'info');
-      const next = await loadList();
-      if (next.length > 0) openDoc(next[0].id);
-      bumpDiagrams();
     } catch (err) {
-      deletedIdsRef.current.delete(targetId);
-      loadedDocIdRef.current = targetId;
-      docRef.current = targetDoc;
-      setDoc(targetDoc);
-      pushToast(`删除流程图失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+      pushToast('删除流程图失败：' + String(err), 'error');
+      return;
+    } finally {
+      setDeleting(false);
+      setDeleteConfirmOpen(false);
+    }
+    deletedIdsRef.current.add(targetId);
+    if (loadedDocIdRef.current === targetId) {
+      loadedDocIdRef.current = null;
+      docRef.current = null;
+      setDoc(null);
+    }
+    pushToast('已删除流程图', 'info');
+    bumpDiagrams();
+    try {
+      const next = await loadList();
+      if (next.length && !docRef.current) void openDoc(next[0].id);
+    } catch {
+      pushToast('删除成功，列表刷新失败', 'error');
     }
   };
 
@@ -759,7 +769,7 @@ export const FlowchartView: React.FC = () => {
         open={deleteConfirmOpen}
         title="删除流程图"
         maxWidthClass="max-w-sm"
-        onClose={() => setDeleteConfirmOpen(false)}
+        onClose={() => { if (!deleting) setDeleteConfirmOpen(false); }}
       >
         <div className="space-y-4">
           <div className="text-xs text-txt-secondary leading-relaxed">
@@ -768,12 +778,12 @@ export const FlowchartView: React.FC = () => {
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setDeleteConfirmOpen(false)}
+              disabled={deleting} onClick={() => setDeleteConfirmOpen(false)}
               className="wb-btn-outline text-xs"
             >
               取消
             </button>
-            <button type="button" onClick={handleDeleteDoc} className="wb-btn-danger text-xs">
+            <button type="button" disabled={deleting} onClick={handleDeleteDoc} className="wb-btn-danger text-xs">
               确认删除
             </button>
           </div>

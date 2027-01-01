@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { NotesView } from '../src/modules/notes/NotesView';
 import { MindMapView } from '../src/modules/mindmap/MindMapView';
+import { FlowchartView } from '../src/modules/flowchart/FlowchartView';
 import { useAppStore } from '../src/store/useAppStore';
 import { usePomodoroStore } from '../src/store/usePomodoroStore';
 
@@ -127,7 +128,7 @@ it('[R04] 采用冲突中的外部版本后不会继续发出原删除请求', a
   expect(remove).not.toHaveBeenCalled();
 });
 
-it('[R05] 导图删除失败后恢复待保存的修改', async () => {
+it.each(['mindmap', 'flowchart'] as const)('[R05] %s 删除失败后恢复待保存的修改', async module => {
   const saved = new Map<string, any>();
   const saveGraph = vi.fn(async item => {
     saved.set(item.id, item);
@@ -136,20 +137,22 @@ it('[R05] 导图删除失败后恢复待保存的修改', async () => {
   const get = async (id: string) => saved.get(id) ?? ({
     id, title: 'Map ' + id, root: { id: 'root', text: id, children: [{ id: 'child', text: 'Branch', children: [] }] },
     theme: 'indigo', layout: 'logic',
+    nodes: ['n1', 'n2'].map((id, i) => ({ id, type: 'process', position: { x: i * 200, y: 0 }, data: { label: id } })),
+    edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
   });
   Object.assign(window.workbenchAPI, { diagrams: {
     list: async () => ['a', 'b'].map(id => ({ id, title: 'Map ' + id, item_count: 1 })),
-    getMindMap: get, saveMindMap: saveGraph,
+    getMindMap: get, getFlowchart: get, saveMindMap: saveGraph, saveFlowchart: saveGraph,
     remove: async () => { throw Error('file busy'); },
   } });
-  await act(async () => root.render(<MindMapView />));
+  await act(async () => root.render(module === 'mindmap' ? <MindMapView /> : <FlowchartView />));
   await act(async () => {
     const input = document.querySelector('input')!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'New Title');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   expect(document.querySelector('input')!.value).toBe('New Title');
-  await titled('删除导图');
+  await titled(module === 'mindmap' ? '删除导图' : '删除流程图');
   await click('确认删除');
   await act(async () => { await new Promise(r => setTimeout(r, 650)); });
   expect(document.querySelector('input')!.value).toBe('New Title');
@@ -158,5 +161,9 @@ it('[R05] 导图删除失败后恢复待保存的修改', async () => {
   expect(saveGraph).toHaveBeenCalledWith(expect.objectContaining({ id: 'a', title: 'New Title' }));
   await click('Map a');
   expect(document.querySelector('input')!.value).toBe('New Title');
-  expect(saved.get('a').root.children[0].text).toBe('Branch');
+  if (module === 'mindmap') expect(saved.get('a').root.children[0].text).toBe('Branch');
+  else {
+    expect(saved.get('a').nodes).toHaveLength(2);
+    expect(saved.get('a').edges).toMatchObject([{ source: 'n1', target: 'n2' }]);
+  }
 });
