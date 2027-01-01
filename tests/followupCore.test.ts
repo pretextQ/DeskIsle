@@ -9,7 +9,7 @@ import { registerTodoIpc } from '../electron/ipc/todo.ipc';
 import { trackWorkspaceWrite } from '../electron/workspaceAccess';
 import { clearConfigCache } from '../electron/config';
 import { registerPluginsIpc } from '../electron/ipc/plugins.ipc';
-import { saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
+import { readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
 
 let root = '', ws = '';
 const handlers: Record<string, Function> = {};
@@ -176,4 +176,18 @@ it('[R06c] 同版本数据库缺少待办必需列时应中止恢复', async () 
   await exportWorkspaceZip(ws, inputZip());
   db.exec("ALTER TABLE todos ADD COLUMN description TEXT NOT NULL DEFAULT ''");
   await expect(restoreWorkspaceZip(ws, inputZip())).rejects.toThrow();
+});
+
+it('[R07] 外部 YAML 损坏时仍能独立保留冲突副本', () => {
+  fs.writeFileSync(noteFile(), 'old');
+  const base = readNoteDetailFromDisk(notes(), 'live.md');
+  const broken = '---\ntitle: [broken\n---\nnew';
+  fs.writeFileSync(noteFile(), broken);
+  const payload = { path: 'live.md', content: 'draft', baseHash: base.contentHash };
+  expect(saveNoteWithConflictCheck(notes(), payload).conflict).toBe(true);
+  const copy = saveNoteWithConflictCheck(notes(), { ...payload, saveAsConflictCopy: true });
+  expect(copy.content).toBe('draft');
+  expect(copy).toMatchObject({ metadataWarning: expect.stringContaining('自定义字段') });
+  expect(() => saveNoteWithConflictCheck(notes(), { ...payload, forceOverwrite: true })).toThrow(/YAML/);
+  expect(fs.readFileSync(noteFile(), 'utf8')).toBe(broken);
 });

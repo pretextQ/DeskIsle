@@ -566,6 +566,7 @@ export const NotesView: React.FC = () => {
         await loadList();
         bumpNotes();
         pushToast(`已另存冲突副本「${copy.title}」`, 'success');
+        if (copy.metadataWarning) pushToast(copy.metadataWarning, 'info');
         return;
       }
 

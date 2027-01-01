@@ -180,20 +180,30 @@ export function saveNoteWithConflictCheck(
     const copyFullPath = path.join(dir, fileName);
     const copyRelPath = normalizeRelPath(path.relative(notesRootDir, copyFullPath));
     const baseTitle = (payload.title || stem).trim() || '未命名笔记';
-    const rawCopy =
-      serializeFrontmatter({
-        original: fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : undefined,
-        title: `${baseTitle} 冲突副本`,
-        tags: payload.tags ?? [],
-        pinned: false,
-        createdAt: now,
-        updatedAt: now,
-      }) + (payload.content ?? '');
+    const original = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, 'utf-8') : undefined;
+    const meta = {
+      title: baseTitle + ' 冲突副本',
+      tags: payload.tags ?? [],
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    let header: string;
+    let metadataWarning: string | undefined;
+    try {
+      header = serializeFrontmatter({ ...meta, original });
+    } catch {
+      // 损坏的外部头部不能阻止抢救草稿。只在另存分支允许重建头部。
+      header = serializeFrontmatter(meta);
+      metadataWarning = '原笔记头部无法解析，副本未复制自定义字段，原文件已保留';
+    }
+    const rawCopy = header + (payload.content ?? '');
     const tmpCopy = `${copyFullPath}.tmp`;
     fs.writeFileSync(tmpCopy, rawCopy, 'utf-8');
     fs.renameSync(tmpCopy, copyFullPath);
     return {
       ...upsertNoteIndexRecord(copyRelPath, copyFullPath, rawCopy),
+      metadataWarning,
       conflict: false as const,
       diskNote: undefined,
     };

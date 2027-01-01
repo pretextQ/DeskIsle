@@ -459,6 +459,7 @@ export interface NoteDetail extends NoteMeta {
   frontmatter: Record<string, unknown>;
   contentHash?: string;
   mtimeMs?: number;
+  metadataWarning?: string;
   conflict?: boolean;
   diskNote?: NoteDetail;
 }
