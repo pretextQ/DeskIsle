@@ -236,3 +236,21 @@ it('[R13] 取消笔记冲突时不请求主进程进入全屏', async () => {
   expect(app()).toMatchObject({ activeModule: 'notes', isImmersive: false, focusScreenOpen: false });
   expect(title().value).toBe('my draft');
 });
+
+it('[R14] 初始化响应滞后时也要保留手动勿扰', async () => {
+  let complete!: (value: unknown[]) => void;
+  const pending = new Promise<unknown[]>(resolve => { complete = resolve; });
+  Object.assign(window.workbenchAPI, {
+    system: { ...api.system, getDndStatus: async () => ({ enabled: false, supported: true, mutedApps: [] }) },
+    wallpapers: { ...api.wallpapers, list: () => pending },
+  });
+  await app().init();
+  await app().setDndEnabled(true);
+  complete([]);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect.soft(app().dndStatus.enabled).toBe(true);
+  timer().start();
+  timer().reset();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(setDnd).not.toHaveBeenCalledWith(false);
+});

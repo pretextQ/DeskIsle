@@ -131,6 +131,7 @@ function applyThemeToDom(effective: 'light' | 'dark', accent: AccentPreset = 'sk
 let dashboardToggleQueue: Promise<void> = Promise.resolve();
 
 // IPC 可能晚于计时结束返回。串行执行，自动关闭只释放自动开启的勿扰。
+let dndRevision = 0;
 let immersiveRevision = 0;
 let mediaRevision = 0;
 let dndQueue: Promise<unknown> = Promise.resolve();
@@ -191,6 +192,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       register(
         window.workbenchAPI.system.onDndChanged?.((nextDnd) => {
+          dndRevision++;
           set((s) => ({
             dndStatus: nextDnd,
             dndAutoActivated: nextDnd.enabled ? s.dndAutoActivated : false,
@@ -267,6 +269,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         initialized: true,
       });
       useFocusMusicStore.getState().hydrateFromConfig(cfg.focusScreen);
+      const initialDnd = ++dndRevision;
       const initialImmersive = ++immersiveRevision;
       const initialMedia = ++mediaRevision;
 
@@ -283,7 +286,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           focusScreenOpen: initialImmersive === immersiveRevision ? Boolean(focusOpen) : s.focusScreenOpen,
           isImmersive: initialImmersive === immersiveRevision ? Boolean(focusOpen) : s.isImmersive,
           customWallpapers: initialMedia === mediaRevision ? wps : s.customWallpapers,
-          dndStatus: dnd || s.dndStatus,
+          dndStatus: initialDnd === dndRevision && dnd ? dnd : s.dndStatus,
           updateState: updState ?? s.updateState,
         }));
       });
@@ -391,7 +394,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!api?.setDndEnabled) {
         return get().dndStatus;
       }
+      dndRevision++;
       const status = await api.setDndEnabled(enabled);
+      dndRevision++;
       set({
         dndStatus: status,
         dndAutoActivated: status.enabled ? Boolean(options.auto) : false,
