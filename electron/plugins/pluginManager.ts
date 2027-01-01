@@ -413,10 +413,13 @@ function copyDirFiltered(src: string, dest: string): void {
   }
 }
 
-export function installPluginFromFolder(
+type ConfirmUpgrade = (manifest: PluginManifest) => Promise<boolean>;
+
+export async function installPluginFromFolder(
   workspacePath: string,
-  sourceDir: string
-): { ok: true; plugin: InstalledPlugin } | { ok: false; error: string } {
+  sourceDir: string,
+  confirmUpgrade: ConfirmUpgrade
+): Promise<{ ok: true; plugin: InstalledPlugin } | { ok: false; error: string }> {
   const manifestPath = path.join(sourceDir, 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
     return { ok: false, error: '所选文件夹中未找到 manifest.json' };
@@ -430,6 +433,8 @@ export function installPluginFromFolder(
   const valid = validateManifest(raw);
   if (!valid.ok) return valid;
   const manifest = valid.manifest;
+
+  if (!(await confirmUpgrade(manifest))) return { ok: false, error: '已取消插件更新' };
 
   let entryCheck: string;
   try {
@@ -477,6 +482,8 @@ export function installPluginFromFolder(
 
     try {
       copyDirFiltered(sourceDir, tempDir);
+      // 确认期间源目录可能发生变化，始终安装本次审核的清单。
+      fs.writeFileSync(path.join(tempDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
       swapPluginDirectory(root, manifest.id, tempDir, targetDir);
     } catch (err) {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -507,7 +514,7 @@ function catalogMismatch(manifest: PluginManifest, expected: CatalogExpectation)
 export async function installPluginFromZip(
   workspacePath: string,
   zipFilePath: string,
-  options?: { expectedId?: string; catalog?: CatalogExpectation }
+  options?: { expectedId?: string; catalog?: CatalogExpectation; confirmUpgrade?: ConfirmUpgrade }
 ): Promise<{ ok: true; plugin: InstalledPlugin } | { ok: false; error: string }> {
   let zip: JSZip;
   try {
@@ -568,6 +575,9 @@ export async function installPluginFromZip(
   }
 
   return withPluginLock(manifest.id, async () => {
+    if (options?.confirmUpgrade && !(await options.confirmUpgrade(manifest))) {
+      return { ok: false as const, error: '已取消插件更新' };
+    }
     const root = getPluginsRoot(workspacePath);
     const targetDir = resolveSafeSubPath(root, manifest.id);
     const tempDir = resolveSafeSubPath(root, `.tmp-${manifest.id}-${crypto.randomUUID()}`);
@@ -587,6 +597,7 @@ export async function installPluginFromZip(
         fs.writeFileSync(dest, content);
       }
 
+      fs.writeFileSync(path.join(tempDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
       const entryFile = resolveSafeSubPath(tempDir, manifest.entry || 'index.html');
       if (!fs.existsSync(entryFile)) {
         fs.rmSync(tempDir, { recursive: true, force: true });

@@ -13,17 +13,37 @@ import {
   pluginKvList,
   pluginKvSet,
   uninstallPlugin,
+  validateManifest,
 } from '../plugins/pluginManager';
 import {
   type CatalogInstallRequest,
   fetchOfficialPluginCatalog,
   installOfficialCatalogPlugin,
 } from '../plugins/pluginCatalog';
-import type { PluginBundlePayload } from '../../src/types/workbench';
+import { BUILTIN_EXAMPLE_PLUGINS } from '../plugins/builtinExamples';
+import type { PluginBundlePayload, PluginManifest } from '../../src/types/workbench';
 import type { SystemIpcContext } from './system.ipc';
 import { resolveSafeSubPath } from '../workspace';
 
 export function registerPluginsIpc(ctx: SystemIpcContext): void {
+  async function confirmUpgrade(workspace: string, item: Pick<PluginManifest, 'id' | 'version' | 'permissions'>) {
+    const previous = listInstalledPlugins(workspace, []).find(p => p.manifest.id === item.id);
+    const added = previous ? item.permissions.filter(p => !previous.manifest.permissions.includes(p)) : [];
+    if (previous && added.length) {
+      const { response } = await dialog.showMessageBox({
+        type: 'question',
+        title: '确认插件新增权限',
+        message: `「${previous.manifest.name}」更新至 ${item.version} 将新增权限`,
+        detail: added.join('、'),
+        buttons: ['取消', '允许并更新'],
+        cancelId: 0,
+        defaultId: 0,
+      });
+      if (response !== 1) return false;
+    }
+    return workspace === ctx.getWorkspacePath();
+  }
+
   ipcMain.handle('plugins:list', () => {
     const cfg = loadConfig();
     return listInstalledPlugins(ctx.getWorkspacePath(), cfg.disabledPlugins);
@@ -44,7 +64,8 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
       properties: ['openDirectory'],
     });
     if (res.canceled || !res.filePaths.length) return { canceled: true };
-    const installed = installPluginFromFolder(ctx.getWorkspacePath(), res.filePaths[0]);
+    const workspace = ctx.getWorkspacePath();
+    const installed = await installPluginFromFolder(workspace, res.filePaths[0], item => confirmUpgrade(workspace, item));
     if (!installed.ok) return { error: installed.error };
     return { plugin: installed.plugin };
   });
@@ -56,19 +77,30 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
       filters: [{ name: 'ZIP 插件包', extensions: ['zip'] }],
     });
     if (res.canceled || !res.filePaths.length) return { canceled: true };
-    const installed = await installPluginFromZip(ctx.getWorkspacePath(), res.filePaths[0]);
+    const workspace = ctx.getWorkspacePath();
+    const installed = await installPluginFromZip(workspace, res.filePaths[0], {
+      confirmUpgrade: item => confirmUpgrade(workspace, item),
+    });
     if (!installed.ok) return { error: installed.error };
     return { plugin: installed.plugin };
   });
 
-  handleWorkspaceWrite('plugins:installFromBundle', (_e, bundle: PluginBundlePayload) => {
-    const installed = installPluginFromBundle(ctx.getWorkspacePath(), bundle);
+  handleWorkspaceWrite('plugins:installFromBundle', async (_e, bundle: PluginBundlePayload) => {
+    const workspace = ctx.getWorkspacePath();
+    const valid = validateManifest(bundle?.manifest);
+    if (!valid.ok) return { error: valid.error };
+    if (!(await confirmUpgrade(workspace, valid.manifest))) return { error: '已取消插件更新' };
+    const installed = installPluginFromBundle(workspace, bundle);
     if (!installed.ok) return { error: installed.error };
     return { plugin: installed.plugin };
   });
 
-  handleWorkspaceWrite('plugins:installExample', (_e, exampleId: string) => {
-    const installed = installExamplePlugin(ctx.getWorkspacePath(), exampleId);
+  handleWorkspaceWrite('plugins:installExample', async (_e, exampleId: string) => {
+    const workspace = ctx.getWorkspacePath();
+    const example = BUILTIN_EXAMPLE_PLUGINS.find(p => p.manifest.id === exampleId);
+    if (!example) return { error: '未找到示例插件' };
+    if (!(await confirmUpgrade(workspace, example.manifest))) return { error: '已取消插件更新' };
+    const installed = installExamplePlugin(workspace, exampleId);
     if (!installed.ok) return { error: installed.error };
     return { plugin: installed.plugin };
   });
@@ -81,22 +113,8 @@ export function registerPluginsIpc(ctx: SystemIpcContext): void {
     'plugins:installFromCatalog',
     async (_e, item: CatalogInstallRequest) => {
       const workspace = ctx.getWorkspacePath();
-      const previous = listInstalledPlugins(workspace, []).find(p => p.manifest.id === item.id);
       if (!Array.isArray(item.permissions)) return { error: '请刷新插件目录后重试' };
-      const added = previous ? item.permissions.filter(p => !previous.manifest.permissions.includes(p)) : [];
-      if (previous && added.length) {
-        const { response } = await dialog.showMessageBox({
-          type: 'question',
-          title: '确认插件新增权限',
-          message: `「${previous.manifest.name}」更新至 ${item.version} 将新增权限`,
-          detail: added.join('、'),
-          buttons: ['取消', '允许并更新'],
-          cancelId: 0,
-          defaultId: 0,
-        });
-        if (response !== 1) return { error: '已取消插件更新' };
-        if (workspace !== ctx.getWorkspacePath()) return { error: '工作区已切换，已取消插件更新' };
-      }
+      if (!(await confirmUpgrade(workspace, item))) return { error: '已取消插件更新' };
       const installed = await installOfficialCatalogPlugin(workspace, item);
       if (!installed.ok) return { error: installed.error };
       return { plugin: installed.plugin, sourceLabel: installed.sourceLabel };

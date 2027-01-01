@@ -12,12 +12,14 @@ import { registerCheckinIpc } from '../electron/ipc/checkin.ipc';
 import { registerPomodoroIpc } from '../electron/ipc/pomodoro.ipc';
 import { registerPluginsIpc } from '../electron/ipc/plugins.ipc';
 import { readNoteDetailFromDisk, saveNoteWithConflictCheck } from '../electron/ipc/notes.ipc';
+import { installPluginFromBundle } from '../electron/plugins/pluginManager';
 
 let root = '', ws = '';
 const handlers: Record<string, Function> = {};
 vi.mock('node:child_process', () => ({ spawn: vi.fn(() => ({ unref: vi.fn() })) }));
 vi.mock('electron', () => ({
   net: { fetch: vi.fn() },
+  dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() },
   ipcMain: { handle: (name: string, cb: Function) => { handlers[name] = cb; }, on: () => {} },
   app: { quit: vi.fn(), getPath: (n: string) => n === 'appData' ? root : path.join(root, n) },
 }));
@@ -295,6 +297,53 @@ it('[R10] 撤销删除不应恢复期间已删除的专注时长', () => {
   expect(getDb().all('SELECT * FROM pomodoro_sessions')).toHaveLength(0);
   const restored = handlers['todo:restore'](null, token);
   expect(restored).toMatchObject({ actual_minutes: 0, actual_pomodoros: 0 });
+});
+
+it('[R12] 本地文件夹更新新增权限时也应允许用户取消', async () => {
+  const { dialog } = await import('electron');
+  registerPluginsIpc({ getWorkspacePath: () => ws } as any);
+  const manifest = { id: 'sample-abc', name: 'Demo', version: '1.0.0', entry: 'index.html', permissions: [] };
+  expect(installPluginFromBundle(ws, { manifest, files: { 'index.html': 'local test' } } as any).ok).toBe(true);
+  const folder = path.join(root, 'example');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({ ...manifest, version: '2.0.0', permissions: ['theme'] }));
+  fs.writeFileSync(path.join(folder, 'index.html'), 'local test');
+  vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [folder] });
+  vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false });
+  await handlers['plugins:installFromFolder']();
+  expect.soft(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+  expect(handlers['plugins:list']()[0].manifest.version).toBe('1.0.0');
+});
+
+it('[R12] 示例插件替换同 ID 的低权限版本也要确认', async () => {
+  const { dialog } = await import('electron');
+  registerPluginsIpc({ getWorkspacePath: () => ws } as any);
+  const manifest = { id: 'daily-micro-habits', name: 'Demo', description: '', version: '1.0.0', entry: 'index.html', permissions: [] };
+  expect(installPluginFromBundle(ws, { manifest, files: { 'index.html': 'old' } }).ok).toBe(true);
+  vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false });
+  expect(await handlers['plugins:installExample'](null, manifest.id)).toMatchObject({ error: '已取消插件更新' });
+  expect(handlers['plugins:list']()[0].manifest.permissions).toEqual([]);
+});
+
+it.each(['Zip', 'Bundle'])('[R12] %s 新增权限确认前保持旧版，允许后才替换', async kind => {
+  const { dialog } = await import('electron');
+  registerPluginsIpc({ getWorkspacePath: () => ws } as any);
+  const manifest = { id: 'demo-update', name: 'Demo', description: '', version: '1.0.0', entry: 'index.html', permissions: [] };
+  const files = { 'index.html': 'demo' };
+  expect(installPluginFromBundle(ws, { manifest, files }).ok).toBe(true);
+  const next = { manifest: { ...manifest, version: '2.0.0', permissions: ['theme'] }, files };
+  const zip = new JSZip().file('manifest.json', JSON.stringify(next.manifest)).file('index.html', 'demo');
+  fs.writeFileSync(inputZip(), await zip.generateAsync({ type: 'nodebuffer' }));
+  vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [inputZip()] });
+  vi.mocked(dialog.showMessageBox)
+    .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    .mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+  const install = () => handlers['plugins:installFrom' + kind](null, next);
+  expect(await install()).toMatchObject({ error: '已取消插件更新' });
+  expect(handlers['plugins:list']()[0].manifest.version).toBe('1.0.0');
+  expect((await install()).plugin.manifest.permissions).toEqual(['theme']);
+  await install();
+  expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
 });
 
 it('[R17] 保留旧版可读的数字标签前导零', () => {
