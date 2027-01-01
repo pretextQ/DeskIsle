@@ -91,19 +91,27 @@ export class LocalDatabase {
       if (db.exec('PRAGMA quick_check')[0]?.values[0]?.[0] !== 'ok') throw new Error('数据库损坏');
       const version = Number(db.exec('SELECT MAX(version) FROM schema_migrations')[0]?.values[0]?.[0]);
       if (!MIGRATIONS.some((m) => m.version === version)) throw new Error('不支持的数据库版本');
-      db.exec(`
-        SELECT id, title, status FROM todos LIMIT 0;
-        SELECT date, note FROM checkins LIMIT 0;
-        SELECT id, todo_id, duration_seconds FROM pomodoro_sessions LIMIT 0;
-        SELECT todo_id, title FROM todo_subtasks LIMIT 0;
-        SELECT path FROM notes_index LIMIT 0;
-        SELECT id FROM diagrams_index LIMIT 0;
-      `);
-      if (version >= 2) db.exec('SELECT plugin_id, key, value_json FROM plugin_kv LIMIT 0');
-      if (version >= 3) db.exec('SELECT id, target_value FROM todo_goals LIMIT 0; SELECT goal_id, delta FROM todo_goal_logs LIMIT 0');
-      if (version >= 4) db.exec('SELECT auto_daily FROM todo_goals LIMIT 0');
-      if (version >= 5) db.exec('SELECT progress_mode FROM todo_goals LIMIT 0');
-      if (version >= 6) db.exec('SELECT goal_credited FROM todos LIMIT 0');
+      // Derive required columns from the schema that produced this backup, before
+      // migrations or reindexing can conceal missing data.
+      const expected = new SQL.Database();
+      try {
+        const applied = db.exec('SELECT version FROM schema_migrations ORDER BY version')[0]?.values ?? [];
+        const migrations = MIGRATIONS.filter(m => m.version <= version);
+        if (applied.length !== migrations.length || migrations.some((m, i) => m.version !== applied[i][0])) {
+          throw new Error('数据库迁移记录不完整');
+        }
+        for (const migration of migrations) expected.run(migration.sql);
+        const tables = expected.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")[0];
+        for (const [table] of tables.values) {
+          const columns = (source: Database) =>
+            source.exec('PRAGMA table_info(' + table + ')')[0]?.values.map(row => String(row[1])) ?? [];
+          const actual = new Set(columns(db));
+          const missing = columns(expected).filter(name => !actual.has(name));
+          if (missing.length) throw new Error('备份数据库缺少必要字段：' + table + '.' + missing.join(', '));
+        }
+      } finally {
+        expected.close();
+      }
     } finally {
       db.close();
     }

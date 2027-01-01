@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { initDatabase, closeDatabase, getDb } from '../electron/db/database';
-import { ensureWorkspaceDirs, exportWorkspaceZip, restoreWorkspaceZip } from '../electron/workspace';
+import { ensureWorkspaceDirs, reindexWorkspace, exportWorkspaceZip, restoreWorkspaceZip } from '../electron/workspace';
 import { registerTodoIpc } from '../electron/ipc/todo.ipc';
 import { trackWorkspaceWrite } from '../electron/workspaceAccess';
 import { clearConfigCache } from '../electron/config';
@@ -41,6 +41,7 @@ const notes = () => path.join(ws, 'notes');
 const noteFile = () => path.join(notes(), 'live.md');
 const inputZip = () => path.join(root, 'input.zip');
 const archive = (file: string) => JSZip.loadAsync(fs.readFileSync(file));
+const backedDb = () => new JSZip().file('.workbench/workbench.sqlite', fs.readFileSync(getDb().getFilePath()!));
 
 it('[R02] 恢复前应保全工作区内的历史备份', async () => {
   await exportWorkspaceZip(ws, inputZip());
@@ -96,4 +97,51 @@ it('[R03] 等待已开始的异步写入，快照期间禁止待办和插件写�
   setTimeout(complete, 30);
   await restore;
   expect(handlers['todo:create'](null, { title: 'ok' }).title).toBe('ok');
+});
+
+it('[R06] 新备份缺失未建立索引的附件也应拒绝，保留当前笔记', async () => {
+  fs.writeFileSync(path.join(ws, 'assets', 'paper.txt'), 'unique');
+  await exportWorkspaceZip(ws, inputZip());
+  const zip = await archive(inputZip());
+  zip.remove('assets/paper.txt');
+  fs.writeFileSync(inputZip(), await zip.generateAsync({ type: 'nodebuffer' }));
+  fs.writeFileSync(noteFile(), 'keep');
+  await expect(restoreWorkspaceZip(ws, inputZip())).rejects.toThrow(/清单/);
+  expect(fs.readFileSync(noteFile(), 'utf8')).toBe('keep');
+});
+
+it('[R06a] 索引有笔记而 ZIP 缺少所有笔记文件时应在替换前中止', async () => {
+  fs.writeFileSync(noteFile(), 'important');
+  reindexWorkspace(ws);
+  fs.writeFileSync(inputZip(), await backedDb().generateAsync({ type: 'nodebuffer' }));
+  await expect(restoreWorkspaceZip(ws, inputZip())).rejects.toThrow();
+  expect(fs.readFileSync(noteFile(), 'utf8')).toBe('important');
+});
+
+it('[R06] 旧备份中的导图索引也要对应实际文件', async () => {
+  const file = path.join(ws, 'mindmaps', 'demo.mindmap.json');
+  fs.writeFileSync(file, JSON.stringify({ id: 'demo', title: 'Map', root: { text: 'A', children: [] } }));
+  expect(reindexWorkspace(ws).diagrams).toBe(1);
+  fs.writeFileSync(inputZip(), await backedDb().generateAsync({ type: 'nodebuffer' }));
+  await expect(restoreWorkspaceZip(ws, inputZip())).rejects.toThrow(/缺少索引/);
+  expect(fs.existsSync(file)).toBe(true);
+});
+
+it('[R06b] 不应恢复校验不一致的正文', async () => {
+  const zip = backedDb().file('notes/doc.md', 'Hello from snapshot');
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
+  const offset = buf.indexOf('Hello from snapshot');
+  expect(offset).toBeGreaterThan(0);
+  buf[offset] = 'J'.charCodeAt(0);
+  fs.writeFileSync(inputZip(), buf);
+  await expect(JSZip.loadAsync(buf, { checkCRC32: true })).rejects.toThrow(/CRC32/);
+  await expect(restoreWorkspaceZip(ws, inputZip())).rejects.toThrow();
+});
+
+it('[R06c] 同版本数据库缺少待办必需列时应中止恢复', async () => {
+  const db = getDb();
+  db.exec('ALTER TABLE todos DROP COLUMN description');
+  await exportWorkspaceZip(ws, inputZip());
+  db.exec("ALTER TABLE todos ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+  await expect(restoreWorkspaceZip(ws, inputZip())).rejects.toThrow();
 });

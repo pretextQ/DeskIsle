@@ -10,6 +10,7 @@ const WORKSPACE_MANAGED_DIRS = [
   '.workbench', 'notes', 'mindmaps', 'flowcharts', 'assets', 'plugins', 'wallpapers', 'sounds',
 ] as const;
 const BACKUP_COMMENT = 'DeskIsle workspace backup';
+const BACKUP_MANIFEST = 'DeskIsle-backup.json';
 
 export function ensureWorkspaceDirs(workspacePath: string): void {
   for (const dir of WORKSPACE_MANAGED_DIRS) {
@@ -304,6 +305,8 @@ export async function exportWorkspaceZip(
   }
 
   for (const name of WORKSPACE_MANAGED_DIRS) addDir(path.join(workspacePath, name), name);
+  const files = Object.keys(zip.files).filter(name => !zip.files[name].dir);
+  zip.file(BACKUP_MANIFEST, JSON.stringify({ format: 1, files }));
   const buf = await zip.generateAsync({
     type: 'nodebuffer',
     comment: BACKUP_COMMENT,
@@ -481,7 +484,7 @@ export async function restoreWorkspaceZip(
     // Validate Central Directory & Local File Headers before JSZip normalization
     assertSafeRawZipHeaders(zipBuf);
 
-    const zip = await JSZip.loadAsync(zipBuf);
+    const zip = await JSZip.loadAsync(zipBuf, { checkCRC32: true });
     const rawNames = Object.keys(zip.files).filter((name) => {
       const clean = name.replace(/\\/g, '/');
       return (
@@ -525,6 +528,19 @@ export async function restoreWorkspaceZip(
       throw new Error('该 ZIP 不是有效的 DeskIsle 工作区备份包，缺少工作区数据库');
     }
 
+    const manifest = zip.file(stripPrefix + BACKUP_MANIFEST);
+    if (manifest) {
+      const { format, files } = JSON.parse(await manifest.async('string'));
+      if (format !== 1 || !Array.isArray(files)) throw new Error('备份文件清单无效');
+      const present = new Set(normalizedEntries.filter(e => !zip.files[e.zipName].dir).map(e => e.relPath));
+      for (const name of files) {
+        if (typeof name !== 'string' || !present.delete(name)) {
+          throw new Error('备份清单中的文件缺失或重复：' + String(name));
+        }
+      }
+      if (present.size) throw new Error('备份包包含清单之外的文件：' + [...present][0]);
+    }
+
     // Stage extraction inside workspace (same volume) first so entire ZIP is validated before touching live data
     const stamp = formatLocalDateStamp() + '-' + Date.now();
     const stagingDir = makeRestoreTempDir(workspacePath, 'stage');
@@ -552,6 +568,17 @@ export async function restoreWorkspaceZip(
       const stagedDb = await LocalDatabase.open(stagedFile);
       let indexed;
       try {
+        // Older exports have no manifest. Never erase evidence of missing files
+        // by rebuilding their index before comparing it with the extracted data.
+        const indexedFiles = stagedDb.all<{ file: string }>(
+          "SELECT 'notes/' || path AS file FROM notes_index UNION ALL SELECT path FROM diagrams_index"
+        );
+        for (const { file } of indexedFiles) {
+          const full = resolveSafeSubPath(stagingDir, file, { requireChild: true });
+          if (!fs.statSync(full, { throwIfNoEntry: false })?.isFile()) {
+            throw new Error('备份缺少索引所指的文件：' + file);
+          }
+        }
         indexed = reindexWorkspace(stagingDir, stagedDb);
         stagedDb.persistNow();
       } finally {
